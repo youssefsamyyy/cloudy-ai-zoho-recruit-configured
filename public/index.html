@@ -1212,43 +1212,64 @@
        LIVE JOB POSITIONS — loaded from Zoho Recruit
        ========================================================= */
 
-    let jobs = [];
-    let jobsLoaded = false;
-    let jobsLoading = false;
-
-    async function loadJobs() {
-      if (jobsLoaded) return jobs;
-      if (jobsLoading) {
-        while (jobsLoading) {
-          await new Promise(resolve => setTimeout(resolve, 100));
-        }
-        return jobs;
+    const jobs = [
+      {
+        id: 1,
+        t: 'Cloud Engineer',
+        dept: 'Google Cloud',
+        l: 'Cairo · Hybrid',
+        x: 'Mid-level'
+      },
+      {
+        id: 2,
+        t: 'Senior Cloud Engineer',
+        dept: 'Google Cloud',
+        l: 'Cairo · Hybrid',
+        x: 'Senior'
+      },
+      {
+        id: 3,
+        t: 'AI Engineer',
+        dept: 'Google Cloud',
+        l: 'Cairo · Hybrid',
+        x: 'Mid/Senior'
+      },
+      {
+        id: 4,
+        t: 'Security Infrastructure Engineer',
+        dept: 'Google Cloud',
+        l: 'Cairo · Hybrid',
+        x: 'Mid/Senior'
+      },
+      {
+        id: 5,
+        t: 'DevOps Engineer',
+        dept: 'Google Cloud',
+        l: 'Cairo · Hybrid',
+        x: 'Mid-level'
+      },
+      {
+        id: 6,
+        t: 'Workspace Engineer',
+        dept: 'Google Workspace',
+        l: 'Cairo · Hybrid',
+        x: 'Mid-level'
+      },
+      {
+        id: 7,
+        t: 'Senior Workspace Engineer',
+        dept: 'Google Workspace',
+        l: 'Cairo · Hybrid',
+        x: 'Senior'
+      },
+      {
+        id: 8,
+        t: 'Salesforce Engineer',
+        dept: 'Salesforce',
+        l: 'Cairo · Hybrid',
+        x: 'Mid-level'
       }
-
-      jobsLoading = true;
-      try {
-        const response = await fetch('/api/jobs', {
-          headers: { Accept: 'application/json' }
-        });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok || !result.success) {
-          throw new Error(result.error || 'Could not load current vacancies.');
-        }
-
-        jobs = (result.jobs || []).map(job => ({
-          id: String(job.id),
-          t: job.title || 'Untitled position',
-          dept: job.department || '',
-          l: job.location || '',
-          x: job.experience || '',
-          d: ''
-        }));
-        jobsLoaded = true;
-        return jobs;
-      } finally {
-        jobsLoading = false;
-      }
-    }
+    ];
 
 
     /* =========================================================
@@ -1997,45 +2018,18 @@
        OPEN CHAT
        ========================================================= */
 
-    function openChat() {
-
-      document
-        .getElementById('chat')
-        .classList.remove('hidden');
-
-      document
-        .getElementById('launch')
-        .classList.add('hidden');
-
-      if (!selected) {
-
-        start();
-
-      }
-
+    async function openChat() {
+      document.getElementById('chat').classList.remove('hidden');
+      document.getElementById('launch').classList.add('hidden');
+      if (!selected) await start();
     }
 
 
     /* =========================================================
-       START APPLICATION
+              START APPLICATION
        ========================================================= */
 
-    async function start(position) {
-
-      try {
-        await loadJobs();
-      } catch (error) {
-        console.error('Job loading error:', error);
-        bot(
-          `I'm sorry, but I couldn't load the latest vacancies right now. Please refresh the page or try again shortly.`
-        );
-        return;
-      }
-
-      if (!jobs.length) {
-        bot('There are currently no open positions available. Please check back soon.');
-        return;
-      }
+    function start(position) {
 
       /*
        * If the website passes a position using:
@@ -2090,194 +2084,68 @@
 
 
       idx = 0;
-
       data = {};
-
-      if (selected) {
-
-        data.position =
-          selected.t;
-
-      }
-
-
-      document
-        .getElementById('chat')
-        .classList.remove('hidden');
-
-      document
-        .getElementById('launch')
-        .classList.add('hidden');
-
-      document
-        .getElementById('msgs')
-        .innerHTML = '';
-
-      document
-        .getElementById('choices')
-        .innerHTML = '';
-
-      document
-        .getElementById('loc')
-        .classList.add('hidden');
-
-      document
-        .getElementById('upload')
-        .classList.add('hidden');
-
-      document
-        .getElementById('composer')
-        .classList.remove('hidden');
-
+      selected = null;
       progress();
 
-
-      /*
-       * If there is no selected position,
-       * ask the candidate first.
-       */
-
-      if (!selected) {
-
+      if (!ok) {
         bot(
-          `
-            Hello and welcome to
-            <b>Cloud 11!</b> 👋
-            <br><br>
-            I'm <b>Cloudy, your AI Career Navigator</b>.
-            <br><br>
-            Which position would you like
-            to apply for?
-          `,
-          jobs.map(j => j.t)
+          'Sorry, we could not load current job openings. Please try again shortly.'
         );
-
+        toast('Unable to load job openings');
         return;
 
       }
 
 
-      showJobDescription();
+      bot(
+        qs[0][1](),
+        qs[0][2]
+      );
 
     }
 
 
     /* =========================================================
-       POSITION SELECTION
+              POSITION SELECTION
        ========================================================= */
 
     function selectPosition(position) {
 
-      selected = jobs.find(j => j.t === position);
-
-      if (!selected) {
-        toast('This vacancy is no longer available. Please choose another position.');
-        return;
-      }
+      selected =
+        jobs.find(
+          j => j.t === position
+        ) || {
+          id: 999,
+          t: position,
+          dept: 'Cloud 11',
+          l: '',
+          x: ''
+        };
 
       data = {
-        position: selected.t
+        position: selected.t,
+        jobOpeningId: String(selected.id)
       };
 
       idx = 0;
-      awaitingJobInterest = false;
 
       document
         .getElementById('choices')
         .innerHTML = '';
 
-      document
-        .getElementById('composer')
-        .classList.add('hidden');
-
-      document
-        .getElementById('loc')
-        .classList.add('hidden');
-
-      document
-        .getElementById('upload')
-        .classList.add('hidden');
-
       progress();
 
-      showJobDescription();
+      bot(
+        qs[0][1](),
+        qs[0][2]
+      );
 
-    }
-
-
-    async function showJobDescription() {
-
-      if (!selected) return;
-
-      awaitingJobInterest = false;
-
-      document
-        .getElementById('composer')
-        .classList.add('hidden');
-
-      document
-        .getElementById('loc')
-        .classList.add('hidden');
-
-      document
-        .getElementById('upload')
-        .classList.add('hidden');
-
-      bot(`Loading the latest job details from Zoho Recruit...`);
-
-      try {
-        const response = await fetch(
-          '/api/jobs/' + encodeURIComponent(selected.id),
-          { headers: { Accept: 'application/json' } }
-        );
-        const result = await response.json().catch(() => ({}));
-
-        if (!response.ok || !result.success || !result.job) {
-          throw new Error(result.error || 'Could not load the job description.');
-        }
-
-        selected = {
-          ...selected,
-          t: result.job.title || selected.t,
-          dept: result.job.department || selected.dept,
-          l: result.job.location || selected.l,
-          x: result.job.experience || selected.x,
-          d: result.job.description || ''
-        };
-        data.position = selected.t;
-        awaitingJobInterest = true;
-
-        const description = selected.d
-          ? safeJobDescription(selected.d)
-          : 'The job description has not been provided in Zoho Recruit for this vacancy.';
-
-        bot(
-          `
-            <b style="font-size:12px;color:#17304f">${esc(selected.t)}</b>
-            <br>
-            <span style="color:#718096">${[selected.dept, selected.l, selected.x].filter(Boolean).map(esc).join(' · ')}</span>
-            <br><br>
-            <b>Job Description</b>
-            <br>
-            ${description}
-            <br><br>
-            Would you like to continue with this position?
-          `,
-          ['Interested', 'Not Interested']
-        );
-      } catch (error) {
-        console.error('Job description loading error:', error);
-        selected = null;
-        bot(
-          `I couldn't retrieve this job's latest description from Zoho Recruit. Please select another vacancy or try again later.`,
-          jobs.map(job => job.t)
-        );
-      }
     }
 
 
     /* =========================================================
-       LOCATION
+              LOCATION
        ========================================================= */
 
     function setupLocation() {
@@ -3134,321 +3002,148 @@
        ========================================================= */
 
     async function submit() {
-
-      msg(
-        'user',
-        'Submit Application'
-      );
-
-
-      const nameParts =
-        (data.fullName || '')
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean);
-
-
-      const firstName =
-        nameParts.shift() ||
-        'Candidate';
-
-
-      const lastName =
-        nameParts.join(' ') ||
-        firstName;
-
-
-      const candidate = {
-
-        First_Name:
-          firstName,
-
-        Last_Name:
-          lastName,
-
-        Email:
-          data.email || '',
-
-        Mobile:
-          data.mobile || '',
-
-        City:
-          data.city || '',
-
-        Country:
-          data.country || '',
-
-        Current_Employer:
-          data.company || '',
-
-        Current_Job_Title:
-          data.jobTitle || '',
-
-        LinkedIn__s:
-          (data.linkedinUrl || '').trim(),
-
-        Experience_in_Years:
-          experienceToNumber(
-            data.experience
-          ),
-
-        Skill_Set:
-          data.skills || '',
-
-        Current_Salary:
-          salaryToNumber(
-            data.currentSalary
-          ),
-
-        Expected_Salary:
-          salaryToNumber(
-            data.expectedSalary
-          ),
-
-        Additional_Info: [
-
-          `Position Applied: ${data.position || ''}`,
-
-          `Employment Status: ${data.employed || ''}`,
-
-          `Expertise: ${data.expertise || ''}`,
-
-          `Tools / Technologies: ${data.tools || ''}`,
-
-          `Certifications: ${data.certifications || ''}`,
-
-          `Industry: ${data.industry || ''}`,
-
-          `Achievements / Projects: ${data.achievements || ''}`,
-
-          `Notice Period: ${data.notice || ''}`,
-
-          `Willing to Work Hybrid: ${data.hybrid || ''}`,
-
-          `Why Cloud 11: ${data.why || ''}`,
-
-          `Why Strong Fit: ${data.fit || ''}`,
-
-          `CV File: ${data.cv || ''}`
-
-        ].join('\n')
-
-      };
-
-
-      Object.keys(candidate)
-        .forEach(k => {
-
-          if (
-            candidate[k] === null ||
-            candidate[k] === ''
-          ) {
-
-            delete candidate[k];
-
-          }
-
-        });
-
-
-      try {
-
-        const response =
-          await fetch(
-            '/api/candidates',
-            {
-              method: 'POST',
-
-              headers: {
-                'Content-Type':
-                  'application/json'
-              },
-
-              body:
-                JSON.stringify(
-                  candidate
-                )
-            }
-          );
-
-
-        const result =
-          await response
-            .json()
-            .catch(
-              () => ({})
-            );
-
-
-        if (!response.ok) {
-
-          console.error(
-            'Zoho Recruit error:',
-            result
-          );
-
-          bot(`
-            ❌
-            <b>We couldn't submit your application.</b>
-            <br><br>
-            Please try again in a moment.
-          `);
-
-          toast(
-            'Application submission failed'
-          );
-
-          return;
-
-        }
-
-
-        const candidateId =
-          result.candidateId ||
-          result.id ||
-          'Submitted';
-
-
-        /*
-         * Upload CV to the created
-         * Zoho Recruit candidate.
-         */
-
-        if (data.cvFile) {
-
-          try {
-
-            const formData =
-              new FormData();
-
-            formData.append(
-              'cv',
-              data.cvFile,
-              data.cvFile.name
-            );
-
-
-            const uploadResponse =
-              await fetch(
-                '/api/candidates/' +
-                encodeURIComponent(
-                  candidateId
-                ) +
-                '/cv',
-                {
-                  method: 'POST',
-                  body: formData
-                }
-              );
-
-
-            const uploadResult =
-              await uploadResponse
-                .json()
-                .catch(
-                  () => ({})
-                );
-
-
-            if (
-              !uploadResponse.ok
-            ) {
-
-              console.warn(
-                'CV upload failed:',
-                uploadResult
-              );
-
-            }
-
-          } catch (
-            uploadError
-          ) {
-
-            console.warn(
-              'CV upload error:',
-              uploadError
-            );
-
-          }
-
-        }
-
-
-        bot(`
-          🎉
-          <b>Your application has been successfully submitted.</b>
-          <br><br>
-          Our recruitment team will review your profile
-          and contact you if your qualifications match
-          our requirements.
-          <br><br>
-          Thank you for considering
-          <b>Cloud 11</b> as your next career destination.
-          <br><br>
-          <b style="color:#2e986f">
-            Application Reference:
-            ${esc(candidateId)}
-          </b>
-        `);
-
-
-        document
-          .getElementById('composer')
-          .classList.add('hidden');
-
-        document
-          .getElementById('choices')
-          .innerHTML = '';
-
-        document
-          .getElementById('upload')
-          .classList.add('hidden');
-
-
-        toast(
-          'Application submitted successfully'
-        );
-
-
-      } catch (error) {
-
-        console.error(
-          'Submission error:',
-          error
-        );
-
-
-        bot(`
-          ❌
-          <b>Something went wrong while submitting your application.</b>
-          <br><br>
-          Please try again.
-        `);
-
-
-        toast(
-          'Could not connect to recruitment system'
-        );
-
+      msg('user', 'Submit Application');
+
+      if (!selected || !selected.id || !data.jobOpeningId ||
+          String(selected.id) !== String(data.jobOpeningId)) {
+        bot('Please restart the application and select an active job opening before submitting.');
+        toast('A valid job opening is required');
+        return;
       }
 
+      const nameParts = (data.fullName || '').trim().split(/\s+/).filter(Boolean);
+      const firstName = nameParts.shift() || 'Candidate';
+      const lastName = nameParts.join(' ') || firstName;
+
+      const candidate = {
+        First_Name: firstName,
+        Last_Name: lastName,
+        Email: data.email || '',
+        Mobile: data.mobile || '',
+        City: data.city || '',
+        Country: data.country || '',
+        Current_Employer: data.company || '',
+        Current_Job_Title: data.jobTitle || '',
+        LinkedIn__s: (data.linkedinUrl || '').trim(),
+        Experience_in_Years: experienceToNumber(data.experience),
+        Skill_Set: data.skills || '',
+        Current_Salary: salaryToNumber(data.currentSalary),
+        Expected_Salary: salaryToNumber(data.expectedSalary),
+        Additional_Info: [
+          `Position Applied: ${data.position || ''}`,
+          `Employment Status: ${data.employed || ''}`,
+          `Expertise: ${data.expertise || ''}`,
+          `Tools / Technologies: ${data.tools || ''}`,
+          `Certifications: ${data.certifications || ''}`,
+          `Industry: ${data.industry || ''}`,
+          `Achievements / Projects: ${data.achievements || ''}`,
+          `Notice Period: ${data.notice || ''}`,
+          `Willing to Work Hybrid: ${data.hybrid || ''}`,
+          `Why Cloud 11: ${data.why || ''}`,
+          `Why Strong Fit: ${data.fit || ''}`,
+          `CV File: ${data.cv || ''}`
+        ].join('\n')
+      };
+
+      Object.keys(candidate).forEach(k => {
+        if (candidate[k] === null || candidate[k] === '') delete candidate[k];
+      });
+
+      try {
+        const response = await fetch('/api/candidates', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...candidate,
+            jobOpeningId: String(selected.id)
+          })
+        });
+
+        const result = await response.json().catch(() => ({}));
+        const candidateId = result.candidateId || result.id || '';
+
+        // If Zoho did not create a candidate, there is nothing to upload.
+        if (!candidateId) {
+          console.error('Zoho Recruit submission failed:', result);
+          bot('❌ <b>We could not submit your application.</b><br><br>Please try again shortly.');
+          toast('Application submission failed');
+          return;
+        }
+
+        // A candidate may exist even when job association failed.
+        // Preserve the CV upload in that case.
+        let cvUploaded = !data.cvFile;
+
+        if (data.cvFile) {
+          try {
+            const formData = new FormData();
+            formData.append('cv', data.cvFile, data.cvFile.name);
+
+            const uploadResponse = await fetch(
+              '/api/candidates/' + encodeURIComponent(candidateId) + '/cv',
+              {
+                method: 'POST',
+                headers: {
+                  'X-CV-Upload-Token': result.cvUploadToken || ''
+                },
+                body: formData
+              }
+            );
+
+            const uploadResult = await uploadResponse.json().catch(() => ({}));
+            cvUploaded = uploadResponse.ok && uploadResult.success === true;
+
+            if (!cvUploaded) console.warn('CV upload failed:', uploadResult);
+          } catch (uploadError) {
+            console.warn('CV upload error:', uploadError);
+            cvUploaded = false;
+          }
+        }
+
+        const fullySuccessful = response.ok && result.success === true;
+
+        if (fullySuccessful) {
+          bot(`
+            🎉 <b>Your application has been successfully submitted.</b>
+            <br><br>Our recruitment team will review your profile and contact you if your qualifications match our requirements.
+            <br><br>Thank you for considering <b>Cloud 11</b> as your next career destination.
+            <br><br><b style="color:#2e986f">Application Reference: ${esc(candidateId)}</b>
+            ${cvUploaded ? '' : '<br><br>⚠️ Your application was submitted, but the CV upload did not complete. Please contact the recruitment team.'}
+          `);
+
+          toast('Application submitted successfully');
+        } else {
+          console.error('Application created but job association failed:', result);
+          bot(`
+            ⚠️ <b>Your candidate profile was created, but we could not confirm its association with the selected job.</b>
+            <br><br>Position: ${esc(data.position || '')}
+            <br>Application Reference: ${esc(candidateId)}
+            ${cvUploaded ? '' : '<br><br>Your CV upload also needs attention.'}
+            <br><br>Please contact the Cloud 11 recruitment team so they can verify your application.
+          `);
+
+          toast('Application needs recruitment team review');
+        }
+
+        document.getElementById('composer').classList.add('hidden');
+        document.getElementById('choices').innerHTML = '';
+        document.getElementById('upload').classList.add('hidden');
+      } catch (error) {
+        console.error('Submission error:', error);
+        bot('❌ <b>We could not connect to the recruitment system.</b><br><br>Please try again shortly.');
+        toast('Could not connect to recruitment system');
+      }
     }
 
 
     /* =========================================================
-       RESTART
+              RESTART
        ========================================================= */
 
-    function restart() {
-
+    async function restart() {
       selected = null;
-
       idx = 0;
-
       data = {};
-
-      awaitingJobInterest = false;
 
 
       document
@@ -3471,24 +3166,12 @@
         .getElementById('composer')
         .classList.remove('hidden');
 
-      progress();
-
-
-      bot(
-        `
-          No problem! Let's start again.
-          <br><br>
-          Which position would you like
-          to apply for?
-        `,
-        jobs.map(j => j.t)
-      );
-
+      await start();
     }
 
 
     /* =========================================================
-       FILE UPLOAD
+              FILE UPLOAD
        ========================================================= */
 
     const cvInput =

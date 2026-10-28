@@ -1,6 +1,7 @@
 const express = require("express");
 const path = require("path");
 const multer = require("multer");
+const crypto = require("crypto");
 
 const app = express();
 const PORT = process.env.PORT || 8080;
@@ -48,9 +49,67 @@ app.use(express.static(path.join(__dirname, "public")));
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 20 * 1024 * 1024
+    fileSize: 10 * 1024 * 1024
+  },
+  fileFilter: (req, file, callback) => {
+    const extension = path.extname(file.originalname || "").toLowerCase();
+    const allowedExtensions = new Set([".pdf", ".doc", ".docx"]);
+    const allowedMimeTypes = new Set([
+      "application/pdf",
+      "application/msword",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/octet-stream"
+    ]);
+
+    if (
+      !allowedExtensions.has(extension) ||
+      !allowedMimeTypes.has(file.mimetype)
+    ) {
+      return callback(new Error("CV must be a PDF, DOC, or DOCX file."));
+    }
+
+    callback(null, true);
   }
 });
+
+// Short-lived tickets restrict CV uploads to the candidate created by
+// this application flow. Tickets are kept in memory and expire after 10 min.
+const cvUploadTickets = new Map();
+
+function issueCvUploadTicket(candidateId) {
+  const now = Date.now();
+
+  for (const [token, ticket] of cvUploadTickets) {
+    if (ticket.expiresAt <= now) cvUploadTickets.delete(token);
+  }
+
+  const token = crypto.randomBytes(32).toString("hex");
+  cvUploadTickets.set(token, {
+    candidateId: String(candidateId),
+    expiresAt: now + 10 * 60 * 1000
+  });
+
+  return token;
+}
+
+function requireCvUploadTicket(req, res, next) {
+  const token = req.get("X-CV-Upload-Token") || "";
+  const ticket = cvUploadTickets.get(token);
+
+  if (
+    !ticket ||
+    ticket.expiresAt <= Date.now() ||
+    ticket.candidateId !== String(req.params.candidateId)
+  ) {
+    return res.status(403).json({
+      success: false,
+      error: "CV upload authorization is invalid or expired."
+    });
+  }
+
+  req.cvUploadToken = token;
+  next();
+}
 
 // ============================================================
 // Zoho OAuth Token Cache
@@ -126,19 +185,11 @@ async function getZohoAccessToken() {
     response.status
   );
 
-  // Do not log secrets or tokens.
-  // Only log the first 1000 characters of the response.
-  console.log(
-    "Zoho OAuth response:",
-    responseText.substring(0, 1000)
-  );
+  // Never log OAuth response bodies; they may contain sensitive data.
 
   if (!response.ok) {
     throw new Error(
-      `Zoho OAuth failed with HTTP ${response.status}: ${responseText.substring(
-        0,
-        500
-      )}`
+      `Zoho OAuth failed with HTTP ${response.status}.`
     );
   }
 
@@ -148,17 +199,13 @@ async function getZohoAccessToken() {
     result = JSON.parse(responseText);
   } catch (error) {
     throw new Error(
-      `Zoho OAuth returned a non-JSON response: ${responseText.substring(
-        0,
-        500
-      )}`
+      "Zoho OAuth returned an invalid response format."
     );
   }
 
   if (!result.access_token) {
     console.error(
-      "Zoho OAuth response does not contain access_token:",
-      result
+      "Zoho OAuth response does not contain access_token."
     );
 
     throw new Error(
@@ -216,6 +263,85 @@ function sanitizeCandidate(input) {
   return candidate;
 }
 
+
+// ============================================================
+// Zoho Recruit API Helpers
+// ============================================================
+
+async function zohoRequest(url, method = "GET", body) {
+  const token = await getZohoAccessToken();
+
+  const response = await fetch(url, {
+    method,
+    headers: {
+      Authorization: `Zoho-oauthtoken ${token}`,
+      Accept: "application/json",
+      ...(body ? { "Content-Type": "application/json" } : {})
+    },
+    ...(body ? { body: JSON.stringify(body) } : {})
+  });
+
+  const text = await response.text();
+  let result;
+
+  try {
+    result = JSON.parse(text);
+  } catch {
+    result = { raw: text.substring(0, 1000) };
+  }
+
+  if (!response.ok) {
+    const error = new Error(`Zoho Recruit API returned HTTP ${response.status}`);
+    error.status = response.status;
+    error.zoho = result;
+    throw error;
+  }
+
+  return result;
+}
+
+async function getActiveJobOpenings() {
+  const all = [];
+  let page = 1;
+
+  while (page <= 20) {
+    const url = new URL(`${ZOHO_RECRUIT_API_URL}/Job_Openings`);
+    url.searchParams.set("page", String(page));
+    url.searchParams.set("per_page", "200");
+
+    const result = await zohoRequest(url.toString());
+    const records = result?.data || [];
+
+    all.push(...records);
+
+    if (!result?.info?.more_records || records.length === 0) {
+      break;
+    }
+
+    page++;
+  }
+
+  return all
+    .filter(job => {
+      const status = String(job.Job_Opening_Status || "").trim();
+      const title = String(job.Posting_Title || "").trim();
+
+      return status.toLowerCase() === "in-progress"
+        && title
+        && title.toLowerCase() !== "test"
+        && (job.id || job.ID);
+    })
+    .map(job => ({
+      id: String(job.id || job.ID),
+      title: String(job.Posting_Title).trim(),
+      status: String(job.Job_Opening_Status || ""),
+      department: String(job.Department || ""),
+      location: String(job.City || job.Location || ""),
+      experience: String(job.Experience_Level || "")
+    }));
+}
+
+
 // ============================================================
 // Health Check
 // ============================================================
@@ -233,6 +359,25 @@ app.get("/api/health", (req, res) => {
       ZOHO_REFRESH_TOKEN
     )
   });
+});
+
+
+// ============================================================
+// List Active Job Openings
+// ============================================================
+
+app.get("/api/job-openings", async (req, res) => {
+  try {
+    const jobs = await getActiveJobOpenings();
+    res.set("Cache-Control", "no-store");
+    return res.json({ success: true, jobs });
+  } catch (error) {
+    console.error("Job openings retrieval failed:", error.message);
+    return res.status(502).json({
+      success: false,
+      error: "Unable to load current job openings from Zoho Recruit."
+    });
+  }
 });
 
 // ============================================================
@@ -388,132 +533,142 @@ app.get("/api/jobs/:jobId", async (req, res) => {
 // ============================================================
 
 app.post("/api/candidates", async (req, res) => {
+  let candidateId = null;
+  let cvUploadToken = null;
+
   try {
-    const candidate = sanitizeCandidate(req.body);
+    const jobOpeningId = String(req.body?.jobOpeningId || "").trim();
 
-    console.log(
-      "Candidate submission received:",
-      JSON.stringify(
-        {
-          ...candidate,
-          Email: candidate.Email ? "[provided]" : undefined,
-          Mobile: candidate.Mobile ? "[provided]" : undefined
-        },
-        null,
-        2
-      )
-    );
-
-    if (
-      !candidate.First_Name ||
-      !candidate.Last_Name ||
-      !candidate.Email
-    ) {
+    if (!jobOpeningId) {
       return res.status(400).json({
         success: false,
-        error:
-          "First name, last name, and email are required."
+        error: "Please select a valid job opening before submitting."
       });
     }
 
-    const accessToken =
-      await getZohoAccessToken();
+    // Validate against current active openings; never trust a browser-supplied ID alone.
+    const activeJobs = await getActiveJobOpenings();
+    const selectedJob = activeJobs.find(job => job.id === jobOpeningId);
 
-    const candidatesUrl =
-      `${ZOHO_RECRUIT_API_URL}/Candidates`;
+    if (!selectedJob) {
+      return res.status(400).json({
+        success: false,
+        error: "This job opening is no longer available. Please reload the current openings."
+      });
+    }
 
-    console.log(
-      "Creating Zoho Recruit candidate at:",
-      candidatesUrl
+    const candidate = sanitizeCandidate(req.body);
+
+    console.log("Candidate submission received:", JSON.stringify({
+      jobOpeningId,
+      jobTitle: selectedJob.title,
+      First_Name: candidate.First_Name ? "[provided]" : undefined,
+      Last_Name: candidate.Last_Name ? "[provided]" : undefined,
+      Email: candidate.Email ? "[provided]" : undefined,
+      Mobile: candidate.Mobile ? "[provided]" : undefined
+    }));
+
+    if (!candidate.First_Name || !candidate.Last_Name || !candidate.Email) {
+      return res.status(400).json({
+        success: false,
+        error: "First name, last name, and email are required."
+      });
+    }
+
+    const createResult = await zohoRequest(
+      `${ZOHO_RECRUIT_API_URL}/Candidates`,
+      "POST",
+      { data: [candidate] }
     );
 
-    const response = await fetch(
-      candidatesUrl,
-      {
-        method: "POST",
-        headers: {
-          Authorization:
-            `Zoho-oauthtoken ${accessToken}`,
-          "Content-Type": "application/json",
-          Accept: "application/json"
-        },
-        body: JSON.stringify({
-          data: [candidate]
-        })
-      }
-    );
+    const record = createResult?.data?.[0];
 
-    const responseText =
-      await response.text();
+    if (
+      String(record?.status || "").toLowerCase() !== "success" ||
+      !record?.details?.id
+    ) {
+      const duplicate = String(record?.code || "").toUpperCase() === "DUPLICATE_DATA";
 
-    console.log(
-      "Zoho Recruit HTTP status:",
-      response.status
-    );
+      return res.status(duplicate ? 409 : 502).json({
+        success: false,
+        error: duplicate
+          ? "A candidate with these details may already exist in Zoho Recruit. Please contact the recruitment team."
+          : "Zoho Recruit did not confirm candidate creation.",
+        zohoCode: record?.code || undefined
+      });
+    }
 
-    console.log(
-      "Zoho Recruit response:",
-      responseText.substring(0, 3000)
-    );
+    candidateId = String(record.details.id);
+    cvUploadToken = issueCvUploadTicket(candidateId);
 
-    let result;
+    console.log("Zoho candidate created:", candidateId);
+
+    // Associate the new candidate with the exact selected opening.
+    let associationResult;
 
     try {
-      result = JSON.parse(responseText);
-    } catch {
-      result = {
-        raw: responseText
-      };
-    }
+      associationResult = await zohoRequest(
+        `${ZOHO_RECRUIT_API_URL}/Candidates/actions/associate`,
+        "PUT",
+        {
+          data: [{
+            jobids: [jobOpeningId],
+            ids: [candidateId],
+            comments: "Applied via Cloud 11 Career Navigator"
+          }]
+        }
+      );
+    } catch (associationError) {
+      console.error("Job association request failed:", associationError.message);
 
-    if (!response.ok) {
-      return res.status(response.status).json({
-        success: false,
-        error:
-          "Zoho Recruit rejected the candidate.",
-        zoho: result
-      });
-    }
-
-    const record =
-      result?.data?.[0];
-
-    const candidateId =
-      record?.details?.id ||
-      record?.details?.Id ||
-      record?.id ||
-      null;
-
-    if (!candidateId) {
       return res.status(502).json({
         success: false,
-        error:
-          "Zoho accepted the request but did not return a candidate ID.",
-        zoho: result
+        candidateCreated: true,
+        candidateId,
+        cvUploadToken,
+        error: "Your candidate profile was created, but linking it to the selected job failed. Please contact the recruitment team."
       });
     }
 
-    console.log(
-      "Zoho candidate created successfully:",
-      candidateId
-    );
+    const associationRecord = associationResult?.data?.[0];
+
+    if (
+      !associationRecord ||
+      String(associationRecord.status || "").toLowerCase() !== "success"
+    ) {
+      console.error("Zoho job association was not successful:", associationRecord?.code || "unknown");
+
+      return res.status(502).json({
+        success: false,
+        candidateCreated: true,
+        candidateId,
+        cvUploadToken,
+        error: "Your candidate profile was created, but Zoho Recruit did not confirm the job association."
+      });
+    }
+
+    console.log("Candidate associated with job opening:", jobOpeningId);
 
     return res.json({
       success: true,
       candidateId,
-      zoho: result
+      cvUploadToken,
+      jobOpeningId,
+      jobTitle: selectedJob.title
     });
   } catch (error) {
-    console.error(
-      "Candidate creation error:",
-      error
-    );
+    console.error("Candidate submission failed:", error.message);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      error:
-        error.message ||
-        "Internal server error"
+      ...(candidateId ? {
+        candidateCreated: true,
+        candidateId,
+        ...(cvUploadToken ? { cvUploadToken } : {})
+      } : {}),
+      error: candidateId
+        ? "The candidate was created, but the remaining application steps failed."
+        : "Unable to submit the application to Zoho Recruit."
     });
   }
 });
@@ -524,6 +679,7 @@ app.post("/api/candidates", async (req, res) => {
 
 app.post(
   "/api/candidates/:candidateId/cv",
+  requireCvUploadTicket,
   upload.single("cv"),
   async (req, res) => {
     try {
@@ -534,8 +690,22 @@ app.post(
         });
       }
 
-      const candidateId =
-        req.params.candidateId;
+      const candidateId = String(req.params.candidateId);
+      const ticket = cvUploadTickets.get(req.cvUploadToken);
+
+      if (
+        !ticket ||
+        ticket.expiresAt <= Date.now() ||
+        ticket.candidateId !== candidateId
+      ) {
+        return res.status(403).json({
+          success: false,
+          error: "CV upload authorization is invalid or expired."
+        });
+      }
+
+      // One upload attempt per ticket.
+      cvUploadTickets.delete(req.cvUploadToken);
 
       const accessToken =
         await getZohoAccessToken();
@@ -596,17 +766,13 @@ app.post(
         response.status
       );
 
-      console.log(
-        "Zoho CV upload response:",
-        resultText.substring(0, 2000)
-      );
+      // Do not log raw CV upload responses; they may contain candidate data.
 
       if (!response.ok) {
-        return res.status(response.status).json({
+        console.error("Zoho CV upload failed with HTTP", response.status);
+        return res.status(502).json({
           success: false,
-          error:
-            "Zoho CV upload failed.",
-          zoho: resultText
+          error: "Zoho CV upload failed."
         });
       }
 
@@ -615,27 +781,62 @@ app.post(
       try {
         result = JSON.parse(resultText);
       } catch {
-        result = {
-          raw: resultText
-        };
+        console.error("Zoho CV upload returned an invalid JSON response.");
+        return res.status(502).json({
+          success: false,
+          error: "Zoho Recruit returned an invalid CV upload response."
+        });
+      }
+
+      // Accept only an explicit success response from Zoho.
+      const uploadMessage = String(
+        result?.response?.result?.message ??
+        result?.result?.message ??
+        result?.message ??
+        ""
+      ).trim();
+
+      const uploadStatus = String(
+        result?.response?.result?.status ??
+        result?.response?.status ??
+        result?.data?.[0]?.status ??
+        ""
+      ).toLowerCase();
+
+      const uploadCode = String(
+        result?.response?.result?.code ??
+        result?.data?.[0]?.code ??
+        ""
+      ).toUpperCase();
+
+      const confirmedSuccess =
+        uploadStatus === "success" ||
+        uploadCode === "SUCCESS" ||
+        /file has been attached successfully/i.test(uploadMessage);
+
+      if (!confirmedSuccess) {
+        console.error(
+          "Zoho CV upload did not provide an explicit success confirmation."
+        );
+        return res.status(502).json({
+          success: false,
+          error: "Zoho Recruit did not confirm the CV upload."
+        });
       }
 
       return res.json({
         success: true,
-        candidateId,
-        zoho: result
+        candidateId
       });
     } catch (error) {
       console.error(
-        "CV upload error:",
-        error
+        "CV upload failed:",
+        error?.message || "Unexpected error"
       );
 
       return res.status(500).json({
         success: false,
-        error:
-          error.message ||
-          "Internal server error"
+        error: "Unable to upload the CV to Zoho Recruit."
       });
     }
   }
