@@ -1209,75 +1209,46 @@
   <script>
 
     /* =========================================================
-       JOB POSITIONS
+       LIVE JOB POSITIONS — loaded from Zoho Recruit
        ========================================================= */
 
-    const jobs = [
-      {
-        id: 1,
-        t: 'Cloud Engineer',
-        dept: 'Google Cloud',
-        l: 'Cairo · Hybrid',
-        x: 'Mid-level',
-        d: 'Design, deploy, and support secure and reliable Google Cloud environments for enterprise customers. Work across core cloud services, networking, compute, storage, and identity while helping customers adopt cloud best practices.'
-      },
-      {
-        id: 2,
-        t: 'Senior Cloud Engineer',
-        dept: 'Google Cloud',
-        l: 'Cairo · Hybrid',
-        x: 'Senior',
-        d: 'Lead the design and delivery of complex Google Cloud solutions. Own technical architecture, guide implementation, troubleshoot critical issues, and mentor engineers while working closely with customers and presales teams.'
-      },
-      {
-        id: 3,
-        t: 'AI Engineer',
-        dept: 'Google Cloud',
-        l: 'Cairo · Hybrid',
-        x: 'Mid/Senior',
-        d: 'Build AI-powered applications and intelligent workflows using modern machine learning and generative AI technologies. Work with data, model APIs, retrieval-augmented generation, and agentic solutions to turn business requirements into practical products.'
-      },
-      {
-        id: 4,
-        t: 'Security Infrastructure Engineer',
-        dept: 'Google Cloud',
-        l: 'Cairo · Hybrid',
-        x: 'Mid/Senior',
-        d: 'Design and operate secure cloud infrastructure with a focus on identity, network security, threat protection, governance, and compliance. Help customers assess risks, implement security controls, and improve their overall cloud security posture.'
-      },
-      {
-        id: 5,
-        t: 'DevOps Engineer',
-        dept: 'Google Cloud',
-        l: 'Cairo · Hybrid',
-        x: 'Mid-level',
-        d: 'Improve software delivery and infrastructure operations through automation, CI/CD, infrastructure as code, containerization, and monitoring. Help build repeatable, reliable deployment pipelines and support cloud-native workloads.'
-      },
-      {
-        id: 6,
-        t: 'Workspace Engineer',
-        dept: 'Google Workspace',
-        l: 'Cairo · Hybrid',
-        x: 'Mid-level',
-        d: 'Implement, configure, and support Google Workspace environments for business customers. Work with Gmail, Drive, Calendar, Meet, identity, endpoint management, security settings, and user adoption.'
-      },
-      {
-        id: 7,
-        t: 'Senior Workspace Engineer',
-        dept: 'Google Workspace',
-        l: 'Cairo · Hybrid',
-        x: 'Senior',
-        d: 'Lead Google Workspace architecture, migration, and security projects. Own complex deployments, design governance and identity approaches, resolve escalated technical issues, and provide technical guidance to customers and engineering colleagues.'
-      },
-      {
-        id: 8,
-        t: 'Salesforce Engineer',
-        dept: 'Salesforce',
-        l: 'Cairo · Hybrid',
-        x: 'Mid-level',
-        d: 'Develop and customize Salesforce solutions to support business processes. Work with platform configuration, automation, integrations, data models, and application components while collaborating with stakeholders to deliver maintainable solutions.'
+    let jobs = [];
+    let jobsLoaded = false;
+    let jobsLoading = false;
+
+    async function loadJobs() {
+      if (jobsLoaded) return jobs;
+      if (jobsLoading) {
+        while (jobsLoading) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        return jobs;
       }
-    ];
+
+      jobsLoading = true;
+      try {
+        const response = await fetch('/api/jobs', {
+          headers: { Accept: 'application/json' }
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || !result.success) {
+          throw new Error(result.error || 'Could not load current vacancies.');
+        }
+
+        jobs = (result.jobs || []).map(job => ({
+          id: String(job.id),
+          t: job.title || 'Untitled position',
+          dept: job.department || '',
+          l: job.location || '',
+          x: job.experience || '',
+          d: ''
+        }));
+        jobsLoaded = true;
+        return jobs;
+      } finally {
+        jobsLoading = false;
+      }
+    }
 
 
     /* =========================================================
@@ -2021,7 +1992,22 @@
        START APPLICATION
        ========================================================= */
 
-    function start(position) {
+    async function start(position) {
+
+      try {
+        await loadJobs();
+      } catch (error) {
+        console.error('Job loading error:', error);
+        bot(
+          `I'm sorry, but I couldn't load the latest vacancies right now. Please refresh the page or try again shortly.`
+        );
+        return;
+      }
+
+      if (!jobs.length) {
+        bot('There are currently no open positions available. Please check back soon.');
+        return;
+      }
 
       /*
        * If the website passes a position using:
@@ -2154,16 +2140,12 @@
 
     function selectPosition(position) {
 
-      selected =
-        jobs.find(
-          j => j.t === position
-        ) || {
-          id: 999,
-          t: position,
-          dept: 'Cloud 11',
-          l: '',
-          x: ''
-        };
+      selected = jobs.find(j => j.t === position);
+
+      if (!selected) {
+        toast('This vacancy is no longer available. Please choose another position.');
+        return;
+      }
 
       data = {
         position: selected.t
@@ -2195,11 +2177,11 @@
     }
 
 
-    function showJobDescription() {
+    async function showJobDescription() {
 
       if (!selected) return;
 
-      awaitingJobInterest = true;
+      awaitingJobInterest = false;
 
       document
         .getElementById('composer')
@@ -2213,21 +2195,56 @@
         .getElementById('upload')
         .classList.add('hidden');
 
-      bot(
-        `
-          <b style="font-size:12px;color:#17304f">${esc(selected.t)}</b>
-          <br>
-          <span style="color:#718096">${esc(selected.dept)} · ${esc(selected.l)} · ${esc(selected.x)}</span>
-          <br><br>
-          <b>Job Description</b>
-          <br>
-          ${esc(selected.d || 'Join Cloud 11 and contribute your skills to delivering technology solutions for our customers.')}
-          <br><br>
-          Would you like to continue with this position?
-        `,
-        ['Interested', 'Not Interested']
-      );
+      bot(`Loading the latest job details from Zoho Recruit...`);
 
+      try {
+        const response = await fetch(
+          '/api/jobs/' + encodeURIComponent(selected.id),
+          { headers: { Accept: 'application/json' } }
+        );
+        const result = await response.json().catch(() => ({}));
+
+        if (!response.ok || !result.success || !result.job) {
+          throw new Error(result.error || 'Could not load the job description.');
+        }
+
+        selected = {
+          ...selected,
+          t: result.job.title || selected.t,
+          dept: result.job.department || selected.dept,
+          l: result.job.location || selected.l,
+          x: result.job.experience || selected.x,
+          d: result.job.description || ''
+        };
+        data.position = selected.t;
+        awaitingJobInterest = true;
+
+        const description = selected.d
+          ? esc(selected.d).replace(/\\r?\\n/g, '<br>')
+          : 'The job description has not been provided in Zoho Recruit for this vacancy.';
+
+        bot(
+          `
+            <b style="font-size:12px;color:#17304f">${esc(selected.t)}</b>
+            <br>
+            <span style="color:#718096">${[selected.dept, selected.l, selected.x].filter(Boolean).map(esc).join(' · ')}</span>
+            <br><br>
+            <b>Job Description</b>
+            <br>
+            ${description}
+            <br><br>
+            Would you like to continue with this position?
+          `,
+          ['Interested', 'Not Interested']
+        );
+      } catch (error) {
+        console.error('Job description loading error:', error);
+        selected = null;
+        bot(
+          `I couldn't retrieve this job's latest description from Zoho Recruit. Please select another vacancy or try again later.`,
+          jobs.map(job => job.t)
+        );
+      }
     }
 
 
