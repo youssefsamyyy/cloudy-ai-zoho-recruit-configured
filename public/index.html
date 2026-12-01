@@ -1838,6 +1838,34 @@
     }
 
 
+    // Render Zoho's rich-text description using a small safe HTML allowlist.
+    function safeJobDescription(value) {
+      const parser = new DOMParser();
+      const parsed = parser.parseFromString(String(value || ''), 'text/html');
+      const allowed = new Set([
+        'P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U',
+        'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'DIV', 'SPAN'
+      ]);
+
+      function clean(node) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          return esc(node.textContent);
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) {
+          return '';
+        }
+
+        const tag = node.tagName;
+        const children = Array.from(node.childNodes).map(clean).join('');
+        if (!allowed.has(tag)) return children;
+        if (tag === 'BR') return '<br>';
+        return '<' + tag.toLowerCase() + '>' + children + '</' + tag.toLowerCase() + '>';
+      }
+
+      return Array.from(parsed.body.childNodes).map(clean).join('');
+    }
+
+
     function first() {
 
       return (
@@ -2220,7 +2248,7 @@
         awaitingJobInterest = true;
 
         const description = selected.d
-          ? esc(selected.d).replace(/\\r?\\n/g, '<br>')
+          ? safeJobDescription(selected.d)
           : 'The job description has not been provided in Zoho Recruit for this vacancy.';
 
         bot(
