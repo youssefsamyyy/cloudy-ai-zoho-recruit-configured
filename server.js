@@ -236,6 +236,156 @@ app.get("/api/health", (req, res) => {
 });
 
 // ============================================================
+// Retrieve live job openings from Zoho Recruit
+// ============================================================
+
+app.get("/api/jobs", async (req, res) => {
+  try {
+    const accessToken = await getZohoAccessToken();
+    const records = [];
+    let page = 1;
+    let moreRecords = true;
+
+    while (moreRecords && page <= 10) {
+      const url = new URL(`${ZOHO_RECRUIT_API_URL}/JobOpenings`);
+      url.searchParams.set("per_page", "200");
+      url.searchParams.set("page", String(page));
+
+      const response = await fetch(url, {
+        headers: {
+          Authorization: `Zoho-oauthtoken ${accessToken}`,
+          Accept: "application/json"
+        }
+      });
+      const responseText = await response.text();
+      let result;
+      try {
+        result = JSON.parse(responseText);
+      } catch {
+        result = { raw: responseText };
+      }
+
+      if (!response.ok || result?.code) {
+        console.error("Zoho job openings request failed:", response.status, result);
+        return res.status(502).json({
+          success: false,
+          error: "Unable to retrieve job openings from Zoho Recruit.",
+          zoho: result
+        });
+      }
+
+      records.push(...(Array.isArray(result.data) ? result.data : []));
+      moreRecords = Boolean(result.info?.more_records);
+      page += 1;
+    }
+
+    const closedStatuses = new Set([
+      "closed", "filled", "cancelled", "canceled", "inactive", "rejected"
+    ]);
+
+    const jobs = records
+      .filter(record => {
+        const status = String(record.Job_Opening_Status || record.Job_Status || "")
+          .trim()
+          .toLowerCase();
+        return !status || !closedStatuses.has(status);
+      })
+      .map(record => ({
+        id: String(record.id || record.Id || ""),
+        title: record.Posting_Title || record.Job_Opening_Name || record.Name || "Untitled position",
+        department: record.Department || "",
+        location: record.City || record.Work_Location || record.Location || "",
+        experience: record.Experience_Required || "",
+        status: record.Job_Opening_Status || record.Job_Status || ""
+      }))
+      .filter(job => job.id);
+
+    return res.json({ success: true, jobs });
+  } catch (error) {
+    console.error("Job openings retrieval error:", error);
+    return res.status(500).json({
+      success: false,
+      error: error.message || "Unable to retrieve job openings."
+    });
+  }
+});
+
+// ============================================================
+// Retrieve the full description for one Zoho Recruit job
+// ============================================================
+
+app.get("/api/jobs/:jobId", async (req, res) => {
+  try {
+    const jobId = String(req.params.jobId || "");
+    if (!/^\\d+$/.test(jobId)) {
+      return res.status(400).json({
+        success: false,
+        error: "A valid Zoho job opening ID is required."
+      });
+    }
+
+    const accessToken = await getZohoAccessToken();
+    const url = new URL(
+      `${ZOHO_RECRUIT_API_URL}/JobOpenings/${encodeURIComponent(jobId)}`
+    );
+    url.searchParams.set(
+      "fields",
+      "Posting_Title,Job_Description,Department,City,Work_Location,Experience_Required,Job_Opening_Status"
+    );
+
+    const response = await fetch(url, {
+      headers: {
+        Authorization: `Zoho-oauthtoken ${accessToken}`,
+        Accept: "application/json"
+      }
+    });
+    const responseText = await response.text();
+    let result;
+    try {
+      result = JSON.parse(responseText);
+    } catch {
+      result = { raw: responseText };
+    }
+
+    if (!response.ok || result?.code) {
+      console.error("Zoho job details request failed:", response.status, result);
+      return res.status(502).json({
+        success: false,
+        error: "Unable to retrieve this job description from Zoho Recruit.",
+        zoho: result
+      });
+    }
+
+    const record = result?.data?.[0];
+    if (!record) {
+      return res.status(404).json({
+        success: false,
+        error: "The selected job opening was not found."
+      });
+    }
+
+    return res.json({
+      success: true,
+      job: {
+        id: String(record.id || record.Id || jobId),
+        title: record.Posting_Title || record.Job_Opening_Name || record.Name || "",
+        description: record.Job_Description || "",
+        department: record.Department || "",
+        location: record.City || record.Work_Location || record.Location || "",
+        experience: record.Experience_Required || "",
+        status: record.Job_Opening_Status || record.Job_Status || ""
+      }
+    });
+  } catch (error) {
+    console.error("Job description retrieval error:", error);
+    return res.status(500).json({
+      success: false,
+      error: error.message || "Unable to retrieve the job description."
+    });
+  }
+});
+
+// ============================================================
 // Create Candidate in Zoho Recruit
 // ============================================================
 
