@@ -288,7 +288,10 @@ app.get("/api/jobs", async (req, res) => {
         const status = String(record.Job_Opening_Status || record.Job_Status || "")
           .trim()
           .toLowerCase();
-        return !status || !closedStatuses.has(status);
+        const published = record.Publish;
+        const explicitlyUnpublished =
+          published === false || String(published).toLowerCase() === "false";
+        return !explicitlyUnpublished && (!status || !closedStatuses.has(status));
       })
       .map(record => ({
         id: String(record.id || record.Id || ""),
@@ -328,11 +331,6 @@ app.get("/api/jobs/:jobId", async (req, res) => {
     const url = new URL(
       `${ZOHO_RECRUIT_API_URL}/JobOpenings/${encodeURIComponent(jobId)}`
     );
-    url.searchParams.set(
-      "fields",
-      "Posting_Title,Job_Description,Department,City,Work_Location,Experience_Required,Job_Opening_Status"
-    );
-
     const response = await fetch(url, {
       headers: {
         Authorization: `Zoho-oauthtoken ${accessToken}`,
