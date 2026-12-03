@@ -1,0 +1,470 @@
+[1mdiff --cc public/index.html[m
+[1mindex 99b0110,fcfd8e9..0000000[m
+[1m--- a/public/index.html[m
+[1m+++ b/public/index.html[m
+[36m@@@ -1214,40 -1214,49 +1214,86 @@@[m
+  [m
+      let jobs = [];[m
+      let jobsLoaded = false;[m
+[32m++<<<<<<< HEAD[m
+[32m +    let jobsLoading = false;[m
+[32m +[m
+[32m +    async function loadJobs() {[m
+[32m +      if (jobsLoaded) return jobs;[m
+[32m +      if (jobsLoading) {[m
+[32m +        while (jobsLoading) {[m
+[32m +          await new Promise(resolve => setTimeout(resolve, 100));[m
+[32m +        }[m
+[32m +        return jobs;[m
+[32m +      }[m
+[32m +[m
+[32m +      jobsLoading = true;[m
+[32m +      try {[m
+[32m +        const response = await fetch('/api/jobs', {[m
+[32m +          headers: { Accept: 'application/json' }[m
+[32m +        });[m
+[32m +        const result = await response.json().catch(() => ({}));[m
+[32m +        if (!response.ok || !result.success) {[m
+[32m +          throw new Error(result.error || 'Could not load current vacancies.');[m
+[32m +        }[m
+[32m +[m
+[32m +        jobs = (result.jobs || []).map(job => ({[m
+[32m +          id: String(job.id),[m
+[32m +          t: job.title || 'Untitled position',[m
+[32m +          dept: job.department || '',[m
+[32m +          l: job.location || '',[m
+[32m +          x: job.experience || '',[m
+[32m +          d: ''[m
+[32m +        }));[m
+[32m +        jobsLoaded = true;[m
+[32m +        return jobs;[m
+[32m +      } finally {[m
+[32m +        jobsLoading = false;[m
+[32m +      }[m
+[32m++=======[m
+[32m+     let jobsLoadPromise = null;[m
+[32m+ [m
+[32m+     async function loadJobs() {[m
+[32m+       if (jobsLoaded) return jobs.length > 0;[m
+[32m+       if (jobsLoadPromise) return jobsLoadPromise;[m
+[32m+ [m
+[32m+       jobsLoadPromise = (async () => {[m
+[32m+         try {[m
+[32m+           const response = await fetch('/api/job-openings', {[m
+[32m+             headers: { Accept: 'application/json' }[m
+[32m+           });[m
+[32m+ [m
+[32m+           const result = await response.json().catch(() => ({}));[m
+[32m+ [m
+[32m+           if (!response.ok || !result.success || !Array.isArray(result.jobs)) {[m
+[32m+             throw new Error(result.error || `Job openings request failed (${response.status})`);[m
+[32m+           }[m
+[32m+ [m
+[32m+           jobs = result.jobs[m
+[32m+             .map(job => ({[m
+[32m+               id: String(job.id || ''),[m
+[32m+               t: job.title || '',[m
+[32m+               dept: job.department || 'Cloud 11',[m
+[32m+               l: job.location || '',[m
+[32m+               x: job.experience || ''[m
+[32m+             }))[m
+[32m+             .filter(job => job.id && job.t);[m
+[32m+ [m
+[32m+           jobsLoaded = true;[m
+[32m+ [m
+[32m+           console.info(`Loaded ${jobs.length} active job openings.`);[m
+[32m+           return jobs.length > 0;[m
+[32m+         } catch (error) {[m
+[32m+           console.error('Unable to load Zoho job openings:', error);[m
+[32m+           jobs = [];[m
+[32m+           jobsLoaded = false;[m
+[32m+           return false;[m
+[32m+         } finally {[m
+[32m+           jobsLoadPromise = null;[m
+[32m+         }[m
+[32m+       })();[m
+[32m+ [m
+[32m+       return jobsLoadPromise;[m
+[32m++>>>>>>> 01bfa22 (new versiom)[m
+      }[m
+  [m
+  [m
+[36m@@@ -2021,144 -1988,54 +2055,76 @@@[m
+         ========================================================= */[m
+  [m
+      async function start(position) {[m
+[32m++<<<<<<< HEAD[m
+[32m +[m
+[32m +      try {[m
+[32m +        await loadJobs();[m
+[32m +      } catch (error) {[m
+[32m +        console.error('Job loading error:', error);[m
+[32m +        bot([m
+[32m +          `I'm sorry, but I couldn't load the latest vacancies right now. Please refresh the page or try again shortly.`[m
+[32m +        );[m
+[32m +        return;[m
+[32m +      }[m
+[32m +[m
+[32m +      if (!jobs.length) {[m
+[32m +        bot('There are currently no open positions available. Please check back soon.');[m
+[32m +        return;[m
+[32m +      }[m
+[32m++=======[m
+[32m+       const ok = await loadJobs();[m
+[32m++>>>>>>> 01bfa22 (new versiom)[m
+  [m
+[31m-       /*[m
+[31m-        * If the website passes a position using:[m
+[31m-        *[m
+[31m-        * ?position=Cloud%20Engineer[m
+[31m-        *[m
+[31m-        * use that position.[m
+[31m-        */[m
+[31m- [m
+[31m-       const urlParams =[m
+[31m-         new URLSearchParams([m
+[31m-           window.location.search[m
+[31m-         );[m
+[31m- [m
+[31m-       const urlPosition =[m
+[31m-         urlParams.get('position');[m
+[31m- [m
+[31m- [m
+[31m-       const requestedPosition =[m
+[31m-         position ||[m
+[31m-         urlPosition;[m
+[31m- [m
+[31m- [m
+[31m-       if (requestedPosition) {[m
+[31m- [m
+[31m-         const matched =[m
+[31m-           jobs.find([m
+[31m-             j =>[m
+[31m-               j.t.toLowerCase() ===[m
+[31m-               requestedPosition.toLowerCase()[m
+[31m-           );[m
+[31m- [m
+[31m-         selected =[m
+[31m-           matched || {[m
+[31m-             id: 999,[m
+[31m-             t: requestedPosition,[m
+[31m-             dept: 'Cloud 11',[m
+[31m-             l: '',[m
+[31m-             x: ''[m
+[31m-           };[m
+[31m- [m
+[31m-       } else {[m
+[31m- [m
+[31m-         /*[m
+[31m-          * If no position was supplied,[m
+[31m-          * ask the candidate to select one.[m
+[31m-          */[m
+[31m- [m
+[31m-         selected = null;[m
+[31m- [m
+[31m-       }[m
+[32m+       document.getElementById('chat').classList.remove('hidden');[m
+[32m+       document.getElementById('launch').classList.add('hidden');[m
+  [m
+[32m+       document.getElementById('msgs').innerHTML = '';[m
+[32m+       document.getElementById('choices').innerHTML = '';[m
+[32m+       document.getElementById('loc').classList.add('hidden');[m
+[32m+       document.getElementById('upload').classList.add('hidden');[m
+[32m+       document.getElementById('composer').classList.remove('hidden');[m
+  [m
+        idx = 0;[m
+[31m- [m
+        data = {};[m
+[31m- [m
+[31m-       if (selected) {[m
+[31m- [m
+[31m-         data.position =[m
+[31m-           selected.t;[m
+[31m- [m
+[31m-       }[m
+[31m- [m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('chat')[m
+[31m-         .classList.remove('hidden');[m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('launch')[m
+[31m-         .classList.add('hidden');[m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('msgs')[m
+[31m-         .innerHTML = '';[m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('choices')[m
+[31m-         .innerHTML = '';[m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('loc')[m
+[31m-         .classList.add('hidden');[m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('upload')[m
+[31m-         .classList.add('hidden');[m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('composer')[m
+[31m-         .classList.remove('hidden');[m
+[31m- [m
+[32m+       selected = null;[m
+        progress();[m
+  [m
+[31m- [m
+[31m-       /*[m
+[31m-        * If there is no selected position,[m
+[31m-        * ask the candidate first.[m
+[31m-        */[m
+[31m- [m
+[31m-       if (!selected) {[m
+[31m- [m
+[32m+       if (!ok) {[m
+          bot([m
+[31m-           `[m
+[31m-             Hello and welcome to[m
+[31m-             <b>Cloud 11!</b> 👋[m
+[31m-             <br><br>[m
+[31m-             I'm <b>Cloudy, your AI Career Navigator</b>.[m
+[31m-             <br><br>[m
+[31m-             Which position would you like[m
+[31m-             to apply for?[m
+[31m-           `,[m
+[31m-           jobs.map(j => j.t)[m
+[32m+           'Sorry, we could not load current job openings. Please try again shortly.'[m
+          );[m
+[31m- [m
+[32m+         toast('Unable to load job openings');[m
+          return;[m
+[31m- [m
+        }[m
+  [m
+[32m+       const params = new URLSearchParams(window.location.search);[m
+[32m+       const requestedId = params.get('jobId');[m
+[32m+       const requestedPosition = position || params.get('position');[m
+  [m
+[32m++<<<<<<< HEAD[m
+[32m +      showJobDescription();[m
+[32m++=======[m
+[32m+       if (requestedId) {[m
+[32m+         selected = jobs.find(j => String(j.id) === String(requestedId)) || null;[m
+[32m+       } else if (requestedPosition) {[m
+[32m+         selected = jobs.find([m
+[32m+           j => j.t.toLowerCase() === requestedPosition.trim().toLowerCase()[m
+[32m+         ) || null;[m
+[32m+       }[m
+[32m++>>>>>>> 01bfa22 (new versiom)[m
+  [m
+[32m+       if (selected) {[m
+[32m+         data.position = selected.t;[m
+[32m+         data.jobOpeningId = String(selected.id);[m
+[32m+         bot(qs[0][1](), qs[0][2]);[m
+[32m+         return;[m
+[32m+       }[m
+[32m+ [m
+[32m+       const intro = requestedId || requestedPosition[m
+[32m+         ? 'That job opening is not currently available. Please choose an active position below.'[m
+[32m+         : 'Hello and welcome to <b>Cloud 11!</b> 👋<br><br>I am <b>Cloudy, your AI Career Navigator</b>.<br><br>Which position would you like to apply for?';[m
+[32m+ [m
+[32m+       bot(intro, jobs.map(j => j.t));[m
+      }[m
+  [m
+  [m
+[36m@@@ -2167,11 -2044,15 +2133,22 @@@[m
+         ========================================================= */[m
+  [m
+      function selectPosition(position) {[m
+[32m+       const match = jobs.find([m
+[32m+         j => String(j.id) === String(position) ||[m
+[32m+              j.t.toLowerCase() === String(position).trim().toLowerCase()[m
+[32m+       );[m
+  [m
+[32m++<<<<<<< HEAD[m
+[32m +      selected = jobs.find(j => j.t === position);[m
+[32m +[m
+[32m +      if (!selected) {[m
+[32m +        toast('This vacancy is no longer available. Please choose another position.');[m
+[32m++=======[m
+[32m+       if (!match) {[m
+[32m+         selected = null;[m
+[32m+         toast('Please select an available job opening');[m
+[32m+         bot('Please select one of the active job openings shown above.', jobs.map(j => j.t));[m
+[32m++>>>>>>> 01bfa22 (new versiom)[m
+          return;[m
+        }[m
+  [m
+[36m@@@ -2180,99 -2063,9 +2159,105 @@@[m
+        };[m
+  [m
+        idx = 0;[m
+[32m++<<<<<<< HEAD[m
+[32m +      awaitingJobInterest = false;[m
+[32m +[m
+[32m +      document[m
+[32m +        .getElementById('choices')[m
+[32m +        .innerHTML = '';[m
+[32m +[m
+[32m +      document[m
+[32m +        .getElementById('composer')[m
+[32m +        .classList.add('hidden');[m
+[32m +[m
+[32m +      document[m
+[32m +        .getElementById('loc')[m
+[32m +        .classList.add('hidden');[m
+[32m +[m
+[32m +      document[m
+[32m +        .getElementById('upload')[m
+[32m +        .classList.add('hidden');[m
+[32m +[m
+[32m +      progress();[m
+[32m +[m
+[32m +      showJobDescription();[m
+[32m +[m
+[32m++=======[m
+[32m+       document.getElementById('choices').innerHTML = '';[m
+[32m+       progress();[m
+[32m+       bot(qs[0][1](), qs[0][2]);[m
+[32m++>>>>>>> 01bfa22 (new versiom)[m
+[32m +    }[m
+[32m +[m
+[32m +[m
+[32m +    async function showJobDescription() {[m
+[32m +[m
+[32m +      if (!selected) return;[m
+[32m +[m
+[32m +      awaitingJobInterest = false;[m
+[32m +[m
+[32m +      document[m
+[32m +        .getElementById('composer')[m
+[32m +        .classList.add('hidden');[m
+[32m +[m
+[32m +      document[m
+[32m +        .getElementById('loc')[m
+[32m +        .classList.add('hidden');[m
+[32m +[m
+[32m +      document[m
+[32m +        .getElementById('upload')[m
+[32m +        .classList.add('hidden');[m
+[32m +[m
+[32m +      bot(`Loading the latest job details from Zoho Recruit...`);[m
+[32m +[m
+[32m +      try {[m
+[32m +        const response = await fetch([m
+[32m +          '/api/jobs/' + encodeURIComponent(selected.id),[m
+[32m +          { headers: { Accept: 'application/json' } }[m
+[32m +        );[m
+[32m +        const result = await response.json().catch(() => ({}));[m
+[32m +[m
+[32m +        if (!response.ok || !result.success || !result.job) {[m
+[32m +          throw new Error(result.error || 'Could not load the job description.');[m
+[32m +        }[m
+[32m +[m
+[32m +        selected = {[m
+[32m +          ...selected,[m
+[32m +          t: result.job.title || selected.t,[m
+[32m +          dept: result.job.department || selected.dept,[m
+[32m +          l: result.job.location || selected.l,[m
+[32m +          x: result.job.experience || selected.x,[m
+[32m +          d: result.job.description || ''[m
+[32m +        };[m
+[32m +        data.position = selected.t;[m
+[32m +        awaitingJobInterest = true;[m
+[32m +[m
+[32m +        const description = selected.d[m
+[32m +          ? safeJobDescription(selected.d)[m
+[32m +          : 'The job description has not been provided in Zoho Recruit for this vacancy.';[m
+[32m +[m
+[32m +        bot([m
+[32m +          `[m
+[32m +            <b style="font-size:12px;color:#17304f">${esc(selected.t)}</b>[m
+[32m +            <br>[m
+[32m +            <span style="color:#718096">${[selected.dept, selected.l, selected.x].filter(Boolean).map(esc).join(' · ')}</span>[m
+[32m +            <br><br>[m
+[32m +            <b>Job Description</b>[m
+[32m +            <br>[m
+[32m +            ${description}[m
+[32m +            <br><br>[m
+[32m +            Would you like to continue with this position?[m
+[32m +          `,[m
+[32m +          ['Interested', 'Not Interested'][m
+[32m +        );[m
+[32m +      } catch (error) {[m
+[32m +        console.error('Job description loading error:', error);[m
+[32m +        selected = null;[m
+[32m +        bot([m
+[32m +          `I couldn't retrieve this job's latest description from Zoho Recruit. Please select another vacancy or try again later.`,[m
+[32m +          jobs.map(job => job.t)[m
+[32m +        );[m
+[32m +      }[m
+      }[m
+  [m
+  [m
+[36m@@@ -3437,53 -2990,21 +3254,26 @@@[m
+  [m
+  [m
+      /* =========================================================[m
+[31m-        RESTART[m
+[32m+               RESTART[m
+         ========================================================= */[m
+  [m
+[31m-     function restart() {[m
+[31m- [m
+[32m+     async function restart() {[m
+        selected = null;[m
+[31m- [m
+        idx = 0;[m
+[31m- [m
+        data = {};[m
+  [m
+[32m++<<<<<<< HEAD[m
+[32m +      awaitingJobInterest = false;[m
+[32m +[m
+[32m++=======[m
+[32m+       document.getElementById('msgs').innerHTML = '';[m
+[32m+       document.getElementById('choices').innerHTML = '';[m
+[32m+       document.getElementById('loc').classList.add('hidden');[m
+[32m+       document.getElementById('upload').classList.add('hidden');[m
+[32m+       document.getElementById('composer').classList.remove('hidden');[m
+[32m++>>>>>>> 01bfa22 (new versiom)[m
+  [m
+[31m-       document[m
+[31m-         .getElementById('msgs')[m
+[31m-         .innerHTML = '';[m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('choices')[m
+[31m-         .innerHTML = '';[m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('loc')[m
+[31m-         .classList.add('hidden');[m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('upload')[m
+[31m-         .classList.add('hidden');[m
+[31m- [m
+[31m-       document[m
+[31m-         .getElementById('composer')[m
+[31m-         .classList.remove('hidden');[m
+[31m- [m
+[31m-       progress();[m
+[31m- [m
+[31m- [m
+[31m-       bot([m
+[31m-         `[m
+[31m-           No problem! Let's start again.[m
+[31m-           <br><br>[m
+[31m-           Which position would you like[m
+[31m-           to apply for?[m
+[31m-         `,[m
+[31m-         jobs.map(j => j.t)[m
+[31m-       );[m
+[31m- [m
+[32m+       await start();[m
+      }[m
+  [m
+  [m
