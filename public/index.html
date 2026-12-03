@@ -433,6 +433,49 @@
       color: #718096;
     }
 
+    .choices {
+      flex: none;
+      max-height: 190px;
+      overflow-y: auto;
+    }
+
+    .choice small {
+      display: block;
+      margin-top: 2px;
+      font-weight: 400;
+      color: var(--c11-muted);
+    }
+
+    .choice.job {
+      width: 100%;
+      text-align: left;
+    }
+
+    .choice.short:hover {
+      background: var(--c11-blue-dark);
+    }
+
+    .bubble.wide {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+
+    .bubble h1, .bubble h2, .bubble h3,
+    .bubble h4, .bubble h5, .bubble h6 {
+      font-size: 11px;
+      margin: 10px 0 4px;
+    }
+
+    .bubble p { margin: 6px 0; }
+    .bubble ul, .bubble ol { margin: 6px 0; padding-left: 18px; }
+    .bubble table { border-collapse: collapse; max-width: 100%; }
+    .bubble td, .bubble th { padding: 2px 4px; vertical-align: top; }
+
+    .jobtitle {
+      display: block;
+      font-size: 12px;
+    }
+
     /* =========================================================
        LOCATION FORM
        ========================================================= */
@@ -485,13 +528,13 @@
        ========================================================= */
 
     .salaryform {
+      grid-column: 1 / -1;
+
       display: grid;
 
       grid-template-columns: 1fr 120px;
 
       gap: 6px;
-
-      padding: 0 14px 8px;
 
       background: var(--c11-bg);
     }
@@ -1209,70 +1252,6 @@
   <script>
 
     /* =========================================================
-       LIVE JOB POSITIONS — loaded from Zoho Recruit
-       ========================================================= */
-
-    const jobs = [
-      {
-        id: 1,
-        t: 'Cloud Engineer',
-        dept: 'Google Cloud',
-        l: 'Cairo · Hybrid',
-        x: 'Mid-level'
-      },
-      {
-        id: 2,
-        t: 'Senior Cloud Engineer',
-        dept: 'Google Cloud',
-        l: 'Cairo · Hybrid',
-        x: 'Senior'
-      },
-      {
-        id: 3,
-        t: 'AI Engineer',
-        dept: 'Google Cloud',
-        l: 'Cairo · Hybrid',
-        x: 'Mid/Senior'
-      },
-      {
-        id: 4,
-        t: 'Security Infrastructure Engineer',
-        dept: 'Google Cloud',
-        l: 'Cairo · Hybrid',
-        x: 'Mid/Senior'
-      },
-      {
-        id: 5,
-        t: 'DevOps Engineer',
-        dept: 'Google Cloud',
-        l: 'Cairo · Hybrid',
-        x: 'Mid-level'
-      },
-      {
-        id: 6,
-        t: 'Workspace Engineer',
-        dept: 'Google Workspace',
-        l: 'Cairo · Hybrid',
-        x: 'Mid-level'
-      },
-      {
-        id: 7,
-        t: 'Senior Workspace Engineer',
-        dept: 'Google Workspace',
-        l: 'Cairo · Hybrid',
-        x: 'Senior'
-      },
-      {
-        id: 8,
-        t: 'Salesforce Engineer',
-        dept: 'Salesforce',
-        l: 'Cairo · Hybrid',
-        x: 'Mid-level'
-      }
-    ];
-
-
-    /* =========================================================
        COUNTRIES / CITIES
        ========================================================= */
 
@@ -1578,13 +1557,20 @@
        STATE
        ========================================================= */
 
-    let selected = null;
+    let availableJobs = [];          // loaded from GET /api/jobs
+    let selected = null;             // job being viewed or applied for
+    const rejectedJobIds = new Set(); // "Not Interested" this session
+    let awaitingJobInterest = false;
+    let applicationStarted = false;  // true only after "Interested"
+    let chatStarted = false;
+    let submitting = false;
+    let botPending = false;          // a bot message is still "typing"
+    let flowId = 0;                  // invalidates stale async work
+    let cvTimers = [];
 
     let idx = 0;
 
     let data = {};
-
-    let awaitingJobInterest = false;
 
 
     /* =========================================================
@@ -1600,7 +1586,7 @@
           <br><br>
           I'm <b>Cloudy, your AI Career Navigator</b>.
           I'll guide you through your application
-          for the <b>“${esc(selected?.t || 'selected position')}”</b>.
+          for the <b>“${esc(selected?.title || 'selected position')}”</b>.
           This should take approximately
           <b>3–5 minutes</b>.
           <br><br>
@@ -1620,7 +1606,7 @@
       [
         'email',
         () => `
-          Thank you, <b>${first()}</b>!
+          Thank you, <b>${esc(first())}</b>!
           What is your <b>email address</b>?
         `
       ],
@@ -1654,7 +1640,7 @@
       [
         'linkedin',
         () => `
-          Thank you, <b>${first()}</b>!
+          Thank you, <b>${esc(first())}</b>!
           I've successfully received your resume.
           <br><br>
           Do you have a <b>LinkedIn profile</b>
@@ -1865,7 +1851,12 @@
       const parsed = parser.parseFromString(String(value || ''), 'text/html');
       const allowed = new Set([
         'P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U',
-        'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'DIV', 'SPAN'
+        'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+        'DIV', 'SPAN', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD'
+      ]);
+      // Removed together with their contents.
+      const dropped = new Set([
+        'SCRIPT', 'STYLE', 'TEMPLATE', 'IFRAME', 'OBJECT', 'NOSCRIPT', 'SVG', 'MATH'
       ]);
 
       function clean(node) {
@@ -1876,7 +1867,8 @@
           return '';
         }
 
-        const tag = node.tagName;
+        const tag = node.tagName.toUpperCase();
+        if (dropped.has(tag)) return '';
         const children = Array.from(node.childNodes).map(clean).join('');
         if (!allowed.has(tag)) return children;
         if (tag === 'BR') return '<br>';
@@ -1916,10 +1908,16 @@
 
       m.scrollTop = m.scrollHeight;
 
+      return e;
+
     }
 
 
-    function bot(text, choices = []) {
+    function bot(text, choices = [], onShown) {
+
+      const flow = flowId;
+
+      botPending = true;
 
       document
         .getElementById('typing')
@@ -1927,37 +1925,62 @@
 
       setTimeout(() => {
 
+        // The conversation was restarted while Cloudy was "typing".
+        if (flow !== flowId) return;
+
+        botPending = false;
+
         document
           .getElementById('typing')
           .classList.add('hidden');
 
-        msg('bot', text);
+        const element = msg('bot', text);
 
         showChoices(choices);
+
+        if (onShown) onShown(element);
 
       }, 350);
 
     }
 
 
+    // Accepts answer strings or { label, hint, className, onClick }.
+    // Question types such as 'upload' or 'salary' have no buttons.
     function showChoices(c) {
 
       const box =
         document.getElementById('choices');
 
       box.innerHTML = '';
+      box.scrollTop = 0;
+
+      if (!Array.isArray(c)) return;
 
       c.forEach(x => {
+
+        const option =
+          typeof x === 'string'
+            ? { label: x, onClick: () => answer(x) }
+            : x;
 
         const b =
           document.createElement('button');
 
-        b.className = 'choice';
+        b.type = 'button';
 
-        b.textContent = x;
+        b.className =
+          'choice' + (option.className ? ' ' + option.className : '');
 
-        b.onclick = () =>
-          answer(x);
+        b.textContent = option.label;
+
+        if (option.hint) {
+          const hint = document.createElement('small');
+          hint.textContent = option.hint;
+          b.appendChild(hint);
+        }
+
+        b.onclick = option.onClick;
 
         box.appendChild(b);
 
@@ -2021,126 +2044,333 @@
     async function openChat() {
       document.getElementById('chat').classList.remove('hidden');
       document.getElementById('launch').classList.add('hidden');
-      if (!selected) await start();
+
+      if (!chatStarted) {
+        chatStarted = true;
+        await start();
+      }
     }
 
 
     /* =========================================================
-              START APPLICATION
+       JOB SELECTION (live from Zoho Recruit)
        ========================================================= */
 
-    function start(position) {
-
-      /*
-       * If the website passes a position using:
-       *
-       * ?position=Cloud%20Engineer
-       *
-       * use that position.
-       */
-
-      const urlParams =
-        new URLSearchParams(
-          window.location.search
-        );
-
-      const urlPosition =
-        urlParams.get('position');
+    function show(id, visible) {
+      document.getElementById(id).classList.toggle('hidden', !visible);
+    }
 
 
-      const requestedPosition =
-        position ||
-        urlPosition;
+    function resetUpload() {
+      cvTimers.forEach(clearTimeout);
+      cvTimers = [];
+      document.getElementById('cv').value = '';
+      show('cvCard', false);
+      show('cvDrop', true);
+    }
 
 
-      if (requestedPosition) {
-
-        const matched =
-          jobs.find(
-            j =>
-              j.t.toLowerCase() ===
-              requestedPosition.toLowerCase()
-          );
-
-        selected =
-          matched || {
-            id: 999,
-            t: requestedPosition,
-            dept: 'Cloud 11',
-            l: '',
-            x: ''
-          };
-
-      } else {
-
-        /*
-         * If no position was supplied,
-         * ask the candidate to select one.
-         */
-
-        selected = null;
-
-      }
-
-
+    // Clears the current job and any application in progress.
+    function resetApplication() {
+      flowId++;
+      botPending = false;
+      selected = null;
+      awaitingJobInterest = false;
+      applicationStarted = false;
       idx = 0;
       data = {};
-      selected = null;
+
+      document.getElementById('choices').innerHTML = '';
+      document.getElementById('input').value = '';
+      show('typing', false);
+      show('loc', false);
+      show('upload', false);
+      show('composer', false);
+      resetUpload();
       progress();
-
-      if (!ok) {
-        bot(
-          'Sorry, we could not load current job openings. Please try again shortly.'
-        );
-        toast('Unable to load job openings');
-        return;
-
-      }
-
-
-      bot(
-        qs[0][1](),
-        qs[0][2]
-      );
-
     }
 
 
-    /* =========================================================
-              POSITION SELECTION
-       ========================================================= */
+    async function getJson(url) {
+      const response = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(25000)
+      });
+      const result = await response.json().catch(() => null);
 
-    function selectPosition(position) {
+      if (!response.ok || !result?.success) {
+        const error = new Error('Request failed');
+        error.status = response.status;
+        throw error;
+      }
 
-      selected =
-        jobs.find(
-          j => j.t === position
-        ) || {
-          id: 999,
-          t: position,
-          dept: 'Cloud 11',
-          l: '',
-          x: ''
-        };
+      return result;
+    }
 
-      data = {
-        position: selected.t,
-        jobOpeningId: String(selected.id)
+
+    function loadingMessage(text) {
+      return msg('bot', esc(text));
+    }
+
+
+    function backToJobsChoice() {
+      return {
+        label: 'Back to job openings',
+        onClick: () => {
+          msg('user', 'Back to job openings');
+          showJobList('Here are our current opportunities.');
+        }
       };
+    }
 
-      idx = 0;
 
-      document
-        .getElementById('choices')
-        .innerHTML = '';
+    async function start() {
+      resetApplication();
 
-      progress();
+      // Optional deep link: ?position=Cloud%20Engineer
+      const requested =
+        new URLSearchParams(window.location.search).get('position');
+
+      await showJobList(
+        "Hello! I'm <b>Cloudy, your AI Career Assistant</b> at Cloud 11. " +
+        'Let me help you explore our current opportunities.',
+        requested
+      );
+    }
+
+
+    async function showJobList(intro, requestedTitle) {
+      resetApplication();
+
+      const flow = flowId;
+      const loading = loadingMessage('Loading our current openings…');
+
+      try {
+        const result = await getJson('/api/jobs');
+        if (flow !== flowId) return;
+
+        availableJobs = Array.isArray(result.jobs) ? result.jobs : [];
+      } catch (error) {
+        if (flow !== flowId) return;
+
+        console.error('Unable to load job openings:', error.message);
+        loading.remove();
+        toast('Unable to load job openings');
+        bot(
+          'Sorry, we could not load current job openings. Please try again.',
+          [{
+            label: 'Try again',
+            onClick: () => {
+              msg('user', 'Try again');
+              showJobList(intro, requestedTitle);
+            }
+          }]
+        );
+        return;
+      }
+
+      loading.remove();
+
+      if (!availableJobs.length) {
+        bot(
+          'Thank you for your interest in Cloud 11. We currently don\'t have ' +
+          'any available positions, but please check back soon!',
+          [{
+            label: 'Check again',
+            onClick: () => {
+              msg('user', 'Check again');
+              showJobList('Let me check again.');
+            }
+          }]
+        );
+        return;
+      }
+
+      const remaining =
+        availableJobs.filter(job => !rejectedJobIds.has(job.id));
+
+      if (!remaining.length) {
+        bot(
+          'You\'ve reviewed all of our current openings. Thank you for taking ' +
+          'the time! You can start the job selection again whenever you like.',
+          [{
+            label: 'Restart job selection',
+            onClick: () => {
+              msg('user', 'Restart job selection');
+              rejectedJobIds.clear();
+              showJobList('Here are all of our current opportunities again.');
+            }
+          }]
+        );
+        return;
+      }
+
+      if (requestedTitle) {
+        const matched = remaining.find(
+          job => job.title.toLowerCase() === requestedTitle.trim().toLowerCase()
+        );
+
+        if (matched) {
+          msg('bot', intro);
+          selectPosition(matched);
+          return;
+        }
+      }
 
       bot(
-        qs[0][1](),
-        qs[0][2]
+        intro + '<br><br>Please select a position to view its job description.',
+        remaining.map(job => ({
+          label: job.title,
+          hint: [job.department, job.location].filter(Boolean).join(' · '),
+          className: 'job',
+          onClick: () => {
+            msg('user', esc(job.title));
+            selectPosition(job);
+          }
+        }))
+      );
+    }
+
+
+    async function selectPosition(job) {
+      resetApplication();
+
+      selected = job;
+
+      const flow = flowId;
+      const loading = loadingMessage('Loading the job description…');
+
+      let details;
+
+      try {
+        details = (await getJson('/api/jobs/' + encodeURIComponent(job.id))).job;
+
+        if (!details || String(details.id) !== String(job.id)) {
+          throw new Error('Unexpected job response');
+        }
+      } catch (error) {
+        if (flow !== flowId) return;
+
+        loading.remove();
+        selected = null;
+
+        const gone = error.status === 404 || error.status === 400;
+
+        bot(
+          gone
+            ? 'Sorry, this position is no longer available.'
+            : 'Sorry, we could not load this job description. Please try again.',
+          gone
+            ? [backToJobsChoice()]
+            : [{
+                label: 'Try again',
+                onClick: () => {
+                  msg('user', 'Try again');
+                  selectPosition(job);
+                }
+              }, backToJobsChoice()]
+        );
+        return;
+      }
+
+      if (flow !== flowId) return;
+
+      loading.remove();
+      selected = details;
+      showJobDetails(details);
+    }
+
+
+    function showJobDetails(job) {
+      const facts = [
+        ['Department', job.department],
+        ['Location', job.location],
+        ['Experience', job.experience],
+        ['Employment type', job.employmentType],
+        ['Industry', job.industry],
+        ['Remote', job.remote ? 'Yes' : '']
+      ]
+        .filter(([, value]) => value)
+        .map(([label, value]) => `<b>${label}:</b> ${esc(value)}`)
+        .join('<br>');
+
+      const raw = String(job.description || '');
+      // Plain-text descriptions keep their line breaks.
+      const description = safeJobDescription(
+        /<[a-z!\/][\s\S]*>/i.test(raw) ? raw : raw.replace(/\r?\n/g, '<br>')
       );
 
+      const probe = document.createElement('div');
+      probe.innerHTML = description;
+      const hasDescription = probe.textContent.trim() !== '';
+
+      const card =
+        `<b class="jobtitle">${esc(job.title)}</b>` +
+        (facts ? `<p>${facts}</p>` : '') +
+        (hasDescription
+          ? `<div>${description}</div>`
+          : '<p><i>The description for this position is currently unavailable.</i></p>');
+
+      msg('bot', hasDescription
+        ? 'Great choice! Here are the details of this position. Please review ' +
+          'the job description and let me know if you\'re interested.'
+        : 'Here is the information available for this position.');
+
+      const element = msg('bot', card);
+      element.querySelector('.bubble').classList.add('wide');
+
+      // Start reading from the top of the description.
+      const list = document.getElementById('msgs');
+      list.scrollTop +=
+        element.getBoundingClientRect().top - list.getBoundingClientRect().top - 8;
+
+      if (!hasDescription) {
+        selected = null;
+        showChoices([backToJobsChoice()]);
+        return;
+      }
+
+      awaitingJobInterest = true;
+
+      showChoices([
+        { label: 'Interested', className: 'short', onClick: () => answer('Interested') },
+        { label: 'Not Interested', className: 'reject', onClick: () => answer('Not Interested') }
+      ]);
+    }
+
+
+    function decideInterest(v) {
+      if (v !== 'Interested' && v !== 'Not Interested') return;
+
+      awaitingJobInterest = false;
+      document.getElementById('choices').innerHTML = '';
+      msg('user', esc(v));
+
+      if (v === 'Not Interested') {
+        rejectedJobIds.add(selected.id);
+        showJobList(
+          'No problem! Let\'s explore our other opportunities and find a position ' +
+          'that better matches your interests.'
+        );
+        return;
+      }
+
+      applicationStarted = true;
+      idx = 0;
+      data = {
+        interested: true,
+        position: selected.title,
+        jobOpeningId: String(selected.id)
+      };
+      progress();
+
+      msg('bot',
+        'Excellent! Let\'s continue with your application. I\'ll ask you a few ' +
+        'questions to get to know you better.');
+
+      show('composer', true);
+      bot(qs[0][1](), qs[0][2]);
     }
 
 
@@ -2277,6 +2507,8 @@
 
 
     function locationAnswer() {
+
+      if (botPending || qs[idx]?.[0] !== 'location') return;
 
       let c =
         document.getElementById(
@@ -2519,6 +2751,8 @@
 
     function salaryAnswer() {
 
+      if (botPending) return;
+
       const amount =
         document.getElementById(
           'salaryAmount'
@@ -2561,92 +2795,16 @@
       if (!v) return;
 
 
-      /*
-       * Confirm interest after showing the selected job description.
-       */
-
+      // Confirm interest after showing the selected job description.
       if (awaitingJobInterest) {
-
-        msg('user', esc(v));
-
-        document
-          .getElementById('choices')
-          .innerHTML = '';
-
-        awaitingJobInterest = false;
-
-        if (v === 'Not Interested') {
-
-          selected = null;
-          data = {};
-          idx = 0;
-
-          document
-            .getElementById('composer')
-            .classList.add('hidden');
-
-          document
-            .getElementById('loc')
-            .classList.add('hidden');
-
-          document
-            .getElementById('upload')
-            .classList.add('hidden');
-
-          progress();
-
-          bot(
-            `
-              No problem! You can explore another opportunity.
-              <br><br>
-              Please choose a different position to view its job description.
-            `,
-            jobs.map(j => j.t)
-          );
-
-          return;
-
-        }
-
-        if (v === 'Interested') {
-
-          data.position = selected.t;
-          idx = 0;
-
-          document
-            .getElementById('composer')
-            .classList.remove('hidden');
-
-          progress();
-
-          bot(
-            qs[0][1](),
-            qs[0][2] || []
-          );
-
-          return;
-
-        }
-
+        decideInterest(v);
         return;
-
       }
 
 
-      /*
-       * Position selection before application starts.
-       */
-
-      if (
-        !selected &&
-        idx === 0
-      ) {
-
-        selectPosition(v);
-
-        return;
-
-      }
+      // The questionnaire only runs after "Interested". Ignore input while
+      // Cloudy is typing or a submission is running.
+      if (!applicationStarted || botPending || submitting) return false;
 
 
       const q =
@@ -2678,6 +2836,10 @@
       if (
         q[0] === 'start'
       ) {
+
+        document
+          .getElementById('choices')
+          .innerHTML = '';
 
         msg(
           'user',
@@ -2797,7 +2959,7 @@
 
           submit();
 
-        } else {
+        } else if (v === 'Edit / Start Over') {
 
           restart();
 
@@ -2815,7 +2977,9 @@
 
 
       data[q[0]] =
-        v;
+        q[0] === 'linkedinUrl' && v.toLowerCase() === 'skip'
+          ? ''
+          : v;
 
 
       document
@@ -3001,12 +3165,19 @@
        SUBMIT TO ZOHO RECRUIT
        ========================================================= */
 
+    const submitChoices = ['Submit Application', 'Edit / Start Over'];
+
+
     async function submit() {
+      if (submitting) return;
+
+      document.getElementById('choices').innerHTML = '';
       msg('user', 'Submit Application');
 
-      if (!selected || !selected.id || !data.jobOpeningId ||
+      if (!applicationStarted || !selected || !selected.id || !data.jobOpeningId ||
           String(selected.id) !== String(data.jobOpeningId)) {
-        bot('Please restart the application and select an active job opening before submitting.');
+        bot('Please restart the application and select an active job opening before submitting.',
+          ['Edit / Start Over']);
         toast('A valid job opening is required');
         return;
       }
@@ -3049,6 +3220,9 @@
         if (candidate[k] === null || candidate[k] === '') delete candidate[k];
       });
 
+      submitting = true;
+      show('composer', false);
+
       try {
         const response = await fetch('/api/candidates', {
           method: 'POST',
@@ -3065,7 +3239,12 @@
         // If Zoho did not create a candidate, there is nothing to upload.
         if (!candidateId) {
           console.error('Zoho Recruit submission failed:', result);
-          bot('❌ <b>We could not submit your application.</b><br><br>Please try again shortly.');
+          // 400 and 409 carry messages written for candidates by our server.
+          const reason =
+            (response.status === 400 || response.status === 409) && result.error
+              ? esc(result.error)
+              : 'Please try again shortly.';
+          bot('❌ <b>We could not submit your application.</b><br><br>' + reason, submitChoices);
           toast('Application submission failed');
           return;
         }
@@ -3125,13 +3304,16 @@
           toast('Application needs recruitment team review');
         }
 
-        document.getElementById('composer').classList.add('hidden');
-        document.getElementById('choices').innerHTML = '';
-        document.getElementById('upload').classList.add('hidden');
+        // The candidate record exists: no further submission is allowed.
+        applicationStarted = false;
+        show('upload', false);
       } catch (error) {
         console.error('Submission error:', error);
-        bot('❌ <b>We could not connect to the recruitment system.</b><br><br>Please try again shortly.');
+        bot('❌ <b>We could not connect to the recruitment system.</b><br><br>Please try again shortly.',
+          submitChoices);
         toast('Could not connect to recruitment system');
+      } finally {
+        submitting = false;
       }
     }
 
@@ -3141,32 +3323,14 @@
        ========================================================= */
 
     async function restart() {
-      selected = null;
-      idx = 0;
-      data = {};
-
-
       document
         .getElementById('msgs')
         .innerHTML = '';
 
-      document
-        .getElementById('choices')
-        .innerHTML = '';
+      // Positions rejected earlier in this session stay hidden.
+      resetApplication();
 
-      document
-        .getElementById('loc')
-        .classList.add('hidden');
-
-      document
-        .getElementById('upload')
-        .classList.add('hidden');
-
-      document
-        .getElementById('composer')
-        .classList.remove('hidden');
-
-      await start();
+      await showJobList('Sure, let\'s start over.');
     }
 
 
@@ -3237,7 +3401,9 @@
 
     function handleCV(file) {
 
-      if (!file) return;
+      // Only accept a file on the CV step, and only once.
+      if (!file || !applicationStarted || botPending ||
+          qs[idx]?.[0] !== 'cv' || data.cvFile) return;
 
 
       const allowed = [
@@ -3313,7 +3479,10 @@
         'Preparing CV...';
 
 
-      setTimeout(() => {
+      cvTimers.forEach(clearTimeout);
+      cvTimers = [];
+
+      cvTimers.push(setTimeout(() => {
 
         cvBar.style.width =
           '70%';
@@ -3321,10 +3490,10 @@
         cvStatus.textContent =
           'CV ready';
 
-      }, 250);
+      }, 250));
 
 
-      setTimeout(() => {
+      cvTimers.push(setTimeout(() => {
 
         cvBar.style.width =
           '100%';
@@ -3332,7 +3501,7 @@
         cvStatus.textContent =
           'CV ready to submit';
 
-      }, 600);
+      }, 600));
 
 
       /*
@@ -3340,7 +3509,7 @@
        * after CV is selected.
        */
 
-      setTimeout(() => {
+      cvTimers.push(setTimeout(() => {
 
         document
           .getElementById('upload')
@@ -3370,7 +3539,7 @@
 
         }
 
-      }, 700);
+      }, 700));
 
     }
 
@@ -3391,6 +3560,10 @@
     cvRemove.addEventListener(
       'click',
       () => {
+
+        // Cancel the automatic move to the next question.
+        cvTimers.forEach(clearTimeout);
+        cvTimers = [];
 
         delete data.cvFile;
 
@@ -3485,9 +3658,7 @@
       if (!value) return;
 
 
-      input.value = '';
-
-      answer(value);
+      if (answer(value) !== false) input.value = '';
 
     }
 
@@ -3519,18 +3690,6 @@
     /* =========================================================
        OPEN / CLOSE
        ========================================================= */
-
-    document
-      .getElementById('launcher')
-      .addEventListener(
-        'click',
-        () => {
-
-          openChat();
-
-        }
-      );
-
 
     document
       .getElementById('close')

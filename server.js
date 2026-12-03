@@ -24,6 +24,28 @@ const ZOHO_REFRESH_TOKEN = process.env.ZOHO_REFRESH_TOKEN;
 const ZOHO_ORG_ID =
   process.env.ZOHO_ORG_ID || "907042345";
 
+// Module API name used for every Job Openings request.
+const ZOHO_JOB_OPENINGS_MODULE =
+  (process.env.ZOHO_JOB_OPENINGS_MODULE || "Job_Openings").trim();
+
+if (!/^[A-Za-z0-9_]+$/.test(ZOHO_JOB_OPENINGS_MODULE)) {
+  throw new Error("ZOHO_JOB_OPENINGS_MODULE may contain only letters, numbers and underscores.");
+}
+
+// Optional override. When empty, the field is discovered from Zoho metadata.
+const ZOHO_JOB_DESCRIPTION_FIELD =
+  (process.env.ZOHO_JOB_DESCRIPTION_FIELD || "").trim();
+
+// Comma-separated Job_Opening_Status values that accept applications.
+const OPEN_JOB_STATUSES = new Set(
+  (process.env.ZOHO_OPEN_JOB_STATUSES || "In-progress")
+    .split(",")
+    .map(value => value.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+const ZOHO_READ_TIMEOUT_MS = 20_000;
+
 // ============================================================
 // Startup Configuration Check
 // ============================================================
@@ -117,11 +139,13 @@ function requireCvUploadTicket(req, res, next) {
 
 let cachedAccessToken = null;
 let accessTokenExpiresAt = 0;
+let pendingTokenRequest = null;
 
 // ============================================================
 // Get Zoho Access Token
 // ============================================================
 
+// Concurrent requests share one refresh, because Zoho rate-limits token calls.
 async function getZohoAccessToken() {
   if (
     cachedAccessToken &&
@@ -130,6 +154,16 @@ async function getZohoAccessToken() {
     return cachedAccessToken;
   }
 
+  if (!pendingTokenRequest) {
+    pendingTokenRequest = requestZohoAccessToken().finally(() => {
+      pendingTokenRequest = null;
+    });
+  }
+
+  return pendingTokenRequest;
+}
+
+async function requestZohoAccessToken() {
   if (
     !ZOHO_CLIENT_ID ||
     !ZOHO_CLIENT_SECRET ||
@@ -278,20 +312,25 @@ async function zohoRequest(url, method = "GET", body) {
       Accept: "application/json",
       ...(body ? { "Content-Type": "application/json" } : {})
     },
-    ...(body ? { body: JSON.stringify(body) } : {})
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    ...(method === "GET" ? { signal: AbortSignal.timeout(ZOHO_READ_TIMEOUT_MS) } : {})
   });
 
   const text = await response.text();
   let result;
 
   try {
-    result = JSON.parse(text);
+    result = text ? JSON.parse(text) : {}; // HTTP 204 = no records
   } catch {
     result = { raw: text.substring(0, 1000) };
   }
 
-  if (!response.ok) {
-    const error = new Error(`Zoho Recruit API returned HTTP ${response.status}`);
+  // Zoho reports some failures as { status: "error" } on the top level.
+  if (!response.ok || result?.status === "error" || result?.raw !== undefined) {
+    const error = new Error(
+      `Zoho Recruit API returned HTTP ${response.status}` +
+      (result?.code ? ` (${result.code})` : "")
+    );
     error.status = response.status;
     error.zoho = result;
     throw error;
@@ -300,12 +339,59 @@ async function zohoRequest(url, method = "GET", body) {
   return result;
 }
 
+// ============================================================
+// Job Opening Helpers
+// ============================================================
+
+// Zoho values may be strings, numbers or lookup objects ({ name, id }).
+function textValue(value) {
+  if (value === undefined || value === null) return "";
+  if (Array.isArray(value)) return value.map(textValue).filter(Boolean).join(", ");
+  if (typeof value === "object") return textValue(value.name);
+  return String(value).trim();
+}
+
+function firstValue(record, ...fields) {
+  for (const field of fields) {
+    const value = textValue(record[field]);
+    if (value) return value;
+  }
+  return "";
+}
+
+// One availability rule for the list, the detail view and submission.
+function isJobAvailable(record) {
+  const status = firstValue(record, "Job_Opening_Status").toLowerCase();
+  const title = firstValue(record, "Posting_Title", "Job_Opening_Name");
+  const unpublished = String(record.Publish).toLowerCase() === "false";
+
+  return Boolean(
+    OPEN_JOB_STATUSES.has(status) &&
+    !unpublished &&
+    title &&
+    title.toLowerCase() !== "test" &&
+    (record.id || record.ID)
+  );
+}
+
+// Only these fields ever reach the browser.
+function normalizeJob(record) {
+  return {
+    id: String(record.id || record.ID),
+    title: firstValue(record, "Posting_Title", "Job_Opening_Name"),
+    department: firstValue(record, "Department", "Department_Name"),
+    location: firstValue(record, "City", "Location", "Work_Location", "Country"),
+    experience: firstValue(record, "Work_Experience", "Experience_Level", "Experience_Required"),
+    status: firstValue(record, "Job_Opening_Status")
+  };
+}
+
 async function getActiveJobOpenings() {
   const all = [];
   let page = 1;
 
   while (page <= 20) {
-    const url = new URL(`${ZOHO_RECRUIT_API_URL}/Job_Openings`);
+    const url = new URL(`${ZOHO_RECRUIT_API_URL}/${ZOHO_JOB_OPENINGS_MODULE}`);
     url.searchParams.set("page", String(page));
     url.searchParams.set("per_page", "200");
 
@@ -321,24 +407,46 @@ async function getActiveJobOpenings() {
     page++;
   }
 
-  return all
-    .filter(job => {
-      const status = String(job.Job_Opening_Status || "").trim();
-      const title = String(job.Posting_Title || "").trim();
+  const available = all.filter(isJobAvailable);
+  console.log(`Job openings: ${all.length} retrieved, ${available.length} available.`);
 
-      return status.toLowerCase() === "in-progress"
-        && title
-        && title.toLowerCase() !== "test"
-        && (job.id || job.ID);
-    })
-    .map(job => ({
-      id: String(job.id || job.ID),
-      title: String(job.Posting_Title).trim(),
-      status: String(job.Job_Opening_Status || ""),
-      department: String(job.Department || ""),
-      location: String(job.City || job.Location || ""),
-      experience: String(job.Experience_Level || "")
-    }));
+  return available.map(normalizeJob);
+}
+
+// Find the description field's api_name by its label, then cache it.
+let descriptionField = null;
+let descriptionFieldExpiresAt = 0;
+
+async function getDescriptionField() {
+  if (ZOHO_JOB_DESCRIPTION_FIELD) return ZOHO_JOB_DESCRIPTION_FIELD;
+  if (descriptionField && Date.now() < descriptionFieldExpiresAt) return descriptionField;
+
+  let found = null;
+
+  try {
+    const url = new URL(`${ZOHO_RECRUIT_API_URL}/settings/fields`);
+    url.searchParams.set("module", ZOHO_JOB_OPENINGS_MODULE);
+    const result = await zohoRequest(url.toString());
+    const label = field =>
+      String(field.field_label || field.display_label || "").trim().toLowerCase();
+    const fields = result?.fields || [];
+
+    found = (
+      fields.find(field => label(field) === "job description") ||
+      fields.find(field => field.api_name === "Job_Description")
+    )?.api_name || null;
+
+    if (!found) console.warn("No 'Job Description' field found in Zoho field metadata.");
+  } catch (error) {
+    console.warn("Zoho field metadata unavailable:", error.message);
+  }
+
+  descriptionField = found || "Job_Description";
+  // Retry discovery sooner if it did not succeed.
+  descriptionFieldExpiresAt = Date.now() + (found ? 60 : 5) * 60 * 1000;
+  console.log("Job description field in use:", descriptionField);
+
+  return descriptionField;
 }
 
 
@@ -363,10 +471,11 @@ app.get("/api/health", (req, res) => {
 
 
 // ============================================================
-// List Active Job Openings
+// List Available Job Openings
 // ============================================================
 
-app.get("/api/job-openings", async (req, res) => {
+// /api/job-openings is kept as an alias for existing consumers.
+app.get(["/api/jobs", "/api/job-openings"], async (req, res) => {
   try {
     const jobs = await getActiveJobOpenings();
     res.set("Cache-Control", "no-store");
@@ -381,149 +490,59 @@ app.get("/api/job-openings", async (req, res) => {
 });
 
 // ============================================================
-// Retrieve live job openings from Zoho Recruit
-// ============================================================
-
-app.get("/api/jobs", async (req, res) => {
-  try {
-    const accessToken = await getZohoAccessToken();
-    const records = [];
-    let page = 1;
-    let moreRecords = true;
-
-    while (moreRecords && page <= 10) {
-      const url = new URL(`${ZOHO_RECRUIT_API_URL}/JobOpenings`);
-      url.searchParams.set("per_page", "200");
-      url.searchParams.set("page", String(page));
-
-      const response = await fetch(url, {
-        headers: {
-          Authorization: `Zoho-oauthtoken ${accessToken}`,
-          Accept: "application/json"
-        }
-      });
-      const responseText = await response.text();
-      let result;
-      try {
-        result = JSON.parse(responseText);
-      } catch {
-        result = { raw: responseText };
-      }
-
-      if (!response.ok || result?.code) {
-        console.error("Zoho job openings request failed:", response.status, result);
-        return res.status(502).json({
-          success: false,
-          error: "Unable to retrieve job openings from Zoho Recruit.",
-          zoho: result
-        });
-      }
-
-      records.push(...(Array.isArray(result.data) ? result.data : []));
-      moreRecords = Boolean(result.info?.more_records);
-      page += 1;
-    }
-
-    const closedStatuses = new Set([
-      "closed", "filled", "cancelled", "canceled", "inactive", "rejected"
-    ]);
-
-    const jobs = records
-      .filter(record => {
-        const status = String(record.Job_Opening_Status || record.Job_Status || "")
-          .trim()
-          .toLowerCase();
-        const published = record.Publish;
-        const explicitlyUnpublished =
-          published === false || String(published).toLowerCase() === "false";
-        return !explicitlyUnpublished && (!status || !closedStatuses.has(status));
-      })
-      .map(record => ({
-        id: String(record.id || record.Id || ""),
-        title: record.Posting_Title || record.Job_Opening_Name || record.Name || "Untitled position",
-        department: record.Department || "",
-        location: record.City || record.Work_Location || record.Location || "",
-        experience: record.Experience_Required || "",
-        status: record.Job_Opening_Status || record.Job_Status || ""
-      }))
-      .filter(job => job.id);
-
-    return res.json({ success: true, jobs });
-  } catch (error) {
-    console.error("Job openings retrieval error:", error);
-    return res.status(500).json({
-      success: false,
-      error: error.message || "Unable to retrieve job openings."
-    });
-  }
-});
-
-// ============================================================
 // Retrieve the full description for one Zoho Recruit job
 // ============================================================
 
 app.get("/api/jobs/:jobId", async (req, res) => {
-  try {
-    const jobId = String(req.params.jobId || "");
-    if (!/^\\d+$/.test(jobId)) {
-      return res.status(400).json({
-        success: false,
-        error: "A valid Zoho job opening ID is required."
-      });
-    }
+  const jobId = String(req.params.jobId || "");
 
-    const accessToken = await getZohoAccessToken();
-    const url = new URL(
-      `${ZOHO_RECRUIT_API_URL}/JobOpenings/${encodeURIComponent(jobId)}`
-    );
-    const response = await fetch(url, {
-      headers: {
-        Authorization: `Zoho-oauthtoken ${accessToken}`,
-        Accept: "application/json"
-      }
+  if (!/^\d{1,30}$/.test(jobId)) {
+    return res.status(400).json({
+      success: false,
+      error: "A valid Zoho job opening ID is required."
     });
-    const responseText = await response.text();
-    let result;
-    try {
-      result = JSON.parse(responseText);
-    } catch {
-      result = { raw: responseText };
-    }
+  }
 
-    if (!response.ok || result?.code) {
-      console.error("Zoho job details request failed:", response.status, result);
-      return res.status(502).json({
-        success: false,
-        error: "Unable to retrieve this job description from Zoho Recruit.",
-        zoho: result
-      });
-    }
+  const notFound = () => res.status(404).json({
+    success: false,
+    error: "The selected job opening was not found or is no longer available."
+  });
 
+  try {
+    const result = await zohoRequest(
+      `${ZOHO_RECRUIT_API_URL}/${ZOHO_JOB_OPENINGS_MODULE}/${jobId}`
+    );
     const record = result?.data?.[0];
-    if (!record) {
-      return res.status(404).json({
-        success: false,
-        error: "The selected job opening was not found."
-      });
-    }
 
+    // Closed or unpublished openings are not disclosed.
+    if (!record || !isJobAvailable(record)) return notFound();
+
+    const field = await getDescriptionField();
+
+    res.set("Cache-Control", "no-store");
     return res.json({
       success: true,
       job: {
-        id: String(record.id || record.Id || jobId),
-        title: record.Posting_Title || record.Job_Opening_Name || record.Name || "",
-        description: record.Job_Description || "",
-        department: record.Department || "",
-        location: record.City || record.Work_Location || record.Location || "",
-        experience: record.Experience_Required || "",
-        status: record.Job_Opening_Status || record.Job_Status || ""
+        ...normalizeJob(record),
+        description: typeof record[field] === "string" ? record[field] : "",
+        employmentType: firstValue(record, "Job_Type"),
+        industry: firstValue(record, "Industry"),
+        remote: record.Remote_Job === true
       }
     });
   } catch (error) {
-    console.error("Job description retrieval error:", error);
-    return res.status(500).json({
+    // Zoho answers an unknown record ID with 404 or INVALID_DATA.
+    if (
+      error.status === 404 ||
+      (error.status === 400 && error.zoho?.code === "INVALID_DATA")
+    ) {
+      return notFound();
+    }
+
+    console.error("Job description retrieval failed:", error.message);
+    return res.status(502).json({
       success: false,
-      error: error.message || "Unable to retrieve the job description."
+      error: "Unable to retrieve this job description from Zoho Recruit."
     });
   }
 });
@@ -532,14 +551,18 @@ app.get("/api/jobs/:jobId", async (req, res) => {
 // Create Candidate in Zoho Recruit
 // ============================================================
 
+// Blocks a second identical submission while the first is still running.
+const submissionsInFlight = new Set();
+
 app.post("/api/candidates", async (req, res) => {
   let candidateId = null;
   let cvUploadToken = null;
+  let submissionKey = null;
 
   try {
     const jobOpeningId = String(req.body?.jobOpeningId || "").trim();
 
-    if (!jobOpeningId) {
+    if (!/^\d{1,30}$/.test(jobOpeningId)) {
       return res.status(400).json({
         success: false,
         error: "Please select a valid job opening before submitting."
@@ -574,6 +597,18 @@ app.post("/api/candidates", async (req, res) => {
         error: "First name, last name, and email are required."
       });
     }
+
+    const key = `${String(candidate.Email).trim().toLowerCase()}|${jobOpeningId}`;
+
+    if (submissionsInFlight.has(key)) {
+      return res.status(409).json({
+        success: false,
+        error: "This application is already being submitted."
+      });
+    }
+
+    submissionsInFlight.add(key);
+    submissionKey = key;
 
     const createResult = await zohoRequest(
       `${ZOHO_RECRUIT_API_URL}/Candidates`,
@@ -659,7 +694,7 @@ app.post("/api/candidates", async (req, res) => {
   } catch (error) {
     console.error("Candidate submission failed:", error.message);
 
-    return res.status(error.status || 500).json({
+    return res.status(error.status ? 502 : 500).json({
       success: false,
       ...(candidateId ? {
         candidateCreated: true,
@@ -670,6 +705,8 @@ app.post("/api/candidates", async (req, res) => {
         ? "The candidate was created, but the remaining application steps failed."
         : "Unable to submit the application to Zoho Recruit."
     });
+  } finally {
+    if (submissionKey) submissionsInFlight.delete(submissionKey);
   }
 });
 
@@ -841,6 +878,31 @@ app.post(
     }
   }
 );
+
+// ============================================================
+// API Fallbacks (JSON instead of HTML or stack traces)
+// ============================================================
+
+app.use("/api", (req, res) => {
+  res.status(404).json({ success: false, error: "Not found." });
+});
+
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+
+  const tooLarge = error.code === "LIMIT_FILE_SIZE";
+  const badType = error.message === "CV must be a PDF, DOC, or DOCX file.";
+  const status = tooLarge ? 413 : badType ? 400 : error.status || 500;
+
+  console.error("Request failed:", status, error.code || error.type || error.name);
+
+  res.status(status).json({
+    success: false,
+    error: tooLarge
+      ? "CV must be smaller than 10 MB."
+      : badType ? error.message : "The request could not be processed."
+  });
+});
 
 // ============================================================
 // Express 5 Catch-All Route
